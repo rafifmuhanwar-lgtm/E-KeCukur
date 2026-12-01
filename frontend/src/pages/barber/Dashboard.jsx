@@ -44,16 +44,26 @@ import {
   Download,
   Printer,
   Send,
-  ArrowLeft
+  ArrowLeft,
+  Navigation
 } from 'lucide-react';
 import { toPng, toJpeg } from 'html-to-image';
 import { useStore } from '../../store';
 import Logo from '../../components/Logo';
 import BarberBioLink from '../customer/BarberBioLink';
+import FreeMapPicker from '../../components/FreeMapPicker';
 import { compressImage } from '../../lib/imageUploader';
 import { getAppDomain } from '../../lib/domain';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { getDynamicQrisImageUrl } from '../../lib/qrisPayment';
+import {
+  DEFAULT_HOME_SERVICE_CONFIG,
+  SERVICE_MODES,
+  normalizeServiceMode,
+  isValidCoords,
+  buildGoogleMapsPinUrl,
+  buildGoogleMapsDirectionsUrl
+} from '../../lib/locationMaps';
 
 // ─── SUBSCRIPTION MULTI-DURATION PRICING HELPER (Bundling Resmi) ───
 const SUBSCRIPTION_DURATIONS = [
@@ -613,6 +623,61 @@ export default function BarberDashboard() {
   const [newServiceDuration, setNewServiceDuration] = useState('45m');
   const [newServiceTag, setNewServiceTag] = useState('Best Seller');
   const [newServiceDesc, setNewServiceDesc] = useState('');
+  const [newServiceMode, setNewServiceMode] = useState('studio');
+
+  // Home Service & Basecamp Location Config State
+  const [hsPricePerKmInput, setHsPricePerKmInput] = useState(null);
+  const [hsMaxRadiusInput, setHsMaxRadiusInput] = useState(null);
+  const [hsFreeRadiusInput, setHsFreeRadiusInput] = useState(null);
+  const [hsMinFeeInput, setHsMinFeeInput] = useState(null);
+  const [isSavingHomeService, setIsSavingHomeService] = useState(false);
+
+  const savedHomeService = barber?.features?.homeService || {};
+  const effectiveHsPricePerKm = hsPricePerKmInput !== null ? hsPricePerKmInput : (savedHomeService.pricePerKm ?? DEFAULT_HOME_SERVICE_CONFIG.pricePerKm);
+  const effectiveHsMaxRadius = hsMaxRadiusInput !== null ? hsMaxRadiusInput : (savedHomeService.maxRadiusKm ?? DEFAULT_HOME_SERVICE_CONFIG.maxRadiusKm);
+  const effectiveHsFreeRadius = hsFreeRadiusInput !== null ? hsFreeRadiusInput : (savedHomeService.freeRadiusKm ?? DEFAULT_HOME_SERVICE_CONFIG.freeRadiusKm);
+  const effectiveHsMinFee = hsMinFeeInput !== null ? hsMinFeeInput : (savedHomeService.minShippingFee ?? DEFAULT_HOME_SERVICE_CONFIG.minShippingFee);
+
+  const handleSaveHomeServiceConfig = async () => {
+    if (!barber?.id) return;
+    setIsSavingHomeService(true);
+    const updatedFeatures = {
+      ...(barber?.features || {}),
+      homeService: {
+        enabled: true,
+        pricePerKm: Math.max(0, Number(effectiveHsPricePerKm) || 0),
+        maxRadiusKm: Math.max(1, Number(effectiveHsMaxRadius) || 15),
+        freeRadiusKm: Math.max(0, Number(effectiveHsFreeRadius) || 0),
+        minShippingFee: Math.max(0, Number(effectiveHsMinFee) || 0)
+      }
+    };
+    const res = await updateBarber(barber.id, { features: updatedFeatures });
+    setIsSavingHomeService(false);
+    if (res?.success) {
+      showToast('🛵 Pengaturan tarif ongkir Home Service berhasil disimpan!');
+    } else {
+      showToast('Gagal menyimpan pengaturan ongkir: ' + (res?.error || 'terjadi kesalahan'));
+    }
+  };
+
+  const handleSelectBasecampCoords = async (coords, suggestedAddress) => {
+    if (!barber?.id || !isValidCoords(coords)) return;
+    const generatedMapsUrl = buildGoogleMapsPinUrl(coords.lat, coords.lng);
+    const updatedFeatures = {
+      ...(barber?.features || {}),
+      location: true,
+      locationCoords: coords
+    };
+    const updates = {
+      features: updatedFeatures,
+      mapsUrl: generatedMapsUrl
+    };
+    if (suggestedAddress && !String(barber.address || '').trim()) {
+      updates.address = suggestedAddress;
+    }
+    await updateBarber(barber.id, updates);
+    showToast('📍 Titik lokasi barber berhasil diperbarui!');
+  };
 
   const [profileStats, setProfileStats] = useState(null);
 
@@ -781,11 +846,6 @@ export default function BarberDashboard() {
     if (featureKey === 'team' && !isBarberPlan) {
       setIsUpgradeModalOpen(true);
       showToast('🔒 Fitur Tim Capster eksklusif untuk Paket Barber Studio (Rp 99K/bln)');
-      return;
-    }
-    if (featureKey === 'location' && !isBarberPlan) {
-      setIsUpgradeModalOpen(true);
-      showToast('🔒 Fitur Lokasi Studio & Maps eksklusif untuk Paket Barber Studio (Rp 99K/bln)');
       return;
     }
 
@@ -1408,6 +1468,7 @@ export default function BarberDashboard() {
     setNewServiceDuration('45m');
     setNewServiceTag('Best Seller');
     setNewServiceDesc('');
+    setNewServiceMode('studio');
     setIsAddServiceOpen(true);
   };
 
@@ -1418,6 +1479,7 @@ export default function BarberDashboard() {
     setNewServiceDuration(srv.duration || '45m');
     setNewServiceTag(srv.tag || 'Favorit');
     setNewServiceDesc(srv.desc || '');
+    setNewServiceMode(normalizeServiceMode(srv.serviceMode));
     setIsAddServiceOpen(true);
   };
 
@@ -1426,6 +1488,7 @@ export default function BarberDashboard() {
     if (!newServiceName.trim()) return;
 
     const numericPrice = parseInt(newServicePrice.replace(/\D/g, ''), 10) || 0;
+    const normalizedMode = normalizeServiceMode(newServiceMode);
 
     if (editingServiceId) {
       updateBarberService(barber.id, editingServiceId, {
@@ -1433,7 +1496,8 @@ export default function BarberDashboard() {
         price: numericPrice,
         duration: newServiceDuration,
         tag: newServiceTag,
-        desc: newServiceDesc.trim()
+        desc: newServiceDesc.trim(),
+        serviceMode: normalizedMode
       });
       showToast('Layanan berhasil diperbarui');
     } else {
@@ -1443,6 +1507,7 @@ export default function BarberDashboard() {
         duration: newServiceDuration,
         tag: newServiceTag,
         desc: newServiceDesc.trim(),
+        serviceMode: normalizedMode,
         active: true
       });
       showToast('Layanan baru ditambahkan ke Bio Link');
@@ -2062,12 +2127,11 @@ export default function BarberDashboard() {
                     },
                     {
                       key: 'location',
-                      name: 'Lokasi Studio Fisik & Google Maps',
-                      desc: 'Menampilkan alamat lengkap dan rute navigasi. Khusus barbershop studio toko fisik.',
+                      name: 'Lokasi Barber & Titik Pin Google Maps',
+                      desc: 'Menampilkan alamat, pin peta interaktif, dan rute Google Maps agar pelanggan mudah menemukan lokasi barber / basecamp.',
                       icon: MapPin,
-                      active: isBarberPlan && barber.features?.location !== false,
-                      isLocked: !isBarberPlan,
-                      lockLabel: 'Paket Barber Studio'
+                      active: barber.features?.location !== false,
+                      isLocked: false
                     },
                     {
                       key: 'team',
@@ -2702,15 +2766,27 @@ export default function BarberDashboard() {
 
               </div>
 
-              {/* Lokasi Alamat Barbershop */}
+              {/* Lokasi Alamat & Titik Pin Maps Barber / Basecamp */}
               <div className="bg-white p-6 rounded-2xl border border-neutral-200 shadow-sm space-y-4">
-                <h2 className="font-display font-bold text-base text-[#171717] flex items-center gap-2">
-                  <MapPin className="w-4 h-4 text-[#285844]" />
-                  <span>Lokasi & Alamat Barbershop</span>
-                </h2>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display font-bold text-base text-[#171717] flex items-center gap-2">
+                      <MapPin className="w-4 h-4 text-[#285844]" />
+                      <span>Lokasi, Alamat &amp; Titik Pin Google Maps</span>
+                    </h2>
+                    <p className="text-xs text-neutral-500 mt-0.5">
+                      Tandai titik koordinat barber/basecamp Anda agar pelanggan mudah menemukan lokasi dan menghitung estimasi jarak Home Service.
+                    </p>
+                  </div>
+                  {isValidCoords(barber?.features?.locationCoords) && (
+                    <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold self-start shrink-0">
+                      📍 Titik Lokasi Aktif
+                    </span>
+                  )}
+                </div>
 
                 <div>
-                  <label className="text-xs font-semibold text-neutral-700 block mb-1.5">Alamat Lengkap Barbershop</label>
+                  <label className="text-xs font-semibold text-neutral-700 block mb-1.5">Alamat Lengkap Barbershop / Basecamp</label>
                   <input 
                     type="text"
                     value={barber.address || ''}
@@ -2718,6 +2794,110 @@ export default function BarberDashboard() {
                     placeholder="e.g. Jl. Sudirman No. 12 / Ruko Grand Mall Blok A"
                     className="w-full text-sm font-medium p-3 bg-neutral-50 border border-neutral-300 rounded-xl outline-none focus:border-[#285844]"
                   />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-neutral-700 block mb-1.5">
+                    Pilih Titik Lokasi di Peta (Gratis • Terintegrasi Google Maps)
+                  </label>
+                  <FreeMapPicker
+                    value={barber?.features?.locationCoords || null}
+                    pinLabel={barber?.name || 'Lokasi Barber'}
+                    onChange={handleSelectBasecampCoords}
+                    heightClass="h-56"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-neutral-700 block mb-1.5">Tautan Google Maps (Otomatis dari Pin atau Custom URL)</label>
+                  <input
+                    type="url"
+                    value={barber.mapsUrl || ''}
+                    onChange={(e) => handleProfileFieldChange('mapsUrl', e.target.value)}
+                    placeholder="https://www.google.com/maps/search/?api=1&query=..."
+                    className="w-full text-xs font-mono p-3 bg-neutral-50 border border-neutral-300 rounded-xl outline-none focus:border-[#285844]"
+                  />
+                </div>
+              </div>
+
+              {/* Pengaturan Tarif Ongkir Home Service (Cukur Panggilan) */}
+              <div className="bg-white p-6 rounded-2xl border border-neutral-200 shadow-sm space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-neutral-100 pb-3">
+                  <div>
+                    <h2 className="font-display font-bold text-base text-[#171717] flex items-center gap-2">
+                      <Navigation className="w-4 h-4 text-[#285844]" />
+                      <span>Tarif Ongkir Cukur Panggilan (Home Service)</span>
+                    </h2>
+                    <p className="text-xs text-neutral-500 mt-0.5">
+                      Otomatis menghitung estimasi ongkir dari titik lokasi barber/basecamp ke rumah pelanggan khusus layanan <strong>Home Service / Hybrid</strong>.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSaveHomeServiceConfig}
+                    disabled={isSavingHomeService}
+                    className="px-4 py-2 bg-[#285844] hover:bg-[#1E4334] text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{isSavingHomeService ? 'Menyimpan...' : 'Simpan Tarif Ongkir'}</span>
+                  </button>
+                </div>
+
+                {!isValidCoords(barber?.features?.locationCoords) && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Titik Lokasi Barber belum ditandai!</strong> Silakan klik <strong>Gunakan GPS Saya</strong> atau pilih titik di peta di atas agar sistem dapat menghitung jarak dan ongkir pelanggan.
+                    </span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                  <div>
+                    <label className="text-xs font-semibold text-neutral-700 block mb-1.5">Tarif Ongkir / km (Rp)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={500}
+                      value={effectiveHsPricePerKm}
+                      onChange={(e) => setHsPricePerKmInput(e.target.value)}
+                      className="w-full text-xs font-mono font-semibold p-3 bg-neutral-50 border border-neutral-300 rounded-xl outline-none focus:border-[#285844]"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-neutral-700 block mb-1.5">Radius Maksimal (km)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={effectiveHsMaxRadius}
+                      onChange={(e) => setHsMaxRadiusInput(e.target.value)}
+                      className="w-full text-xs font-mono font-semibold p-3 bg-neutral-50 border border-neutral-300 rounded-xl outline-none focus:border-[#285844]"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-neutral-700 block mb-1.5">Gratis Ongkir s/d (km)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={20}
+                      step={0.5}
+                      value={effectiveHsFreeRadius}
+                      onChange={(e) => setHsFreeRadiusInput(e.target.value)}
+                      className="w-full text-xs font-mono font-semibold p-3 bg-neutral-50 border border-neutral-300 rounded-xl outline-none focus:border-[#285844]"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-neutral-700 block mb-1.5">Minimal Ongkir (Rp)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1000}
+                      value={effectiveHsMinFee}
+                      onChange={(e) => setHsMinFeeInput(e.target.value)}
+                      className="w-full text-xs font-mono font-semibold p-3 bg-neutral-50 border border-neutral-300 rounded-xl outline-none focus:border-[#285844]"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -2968,6 +3148,11 @@ export default function BarberDashboard() {
                                 Lunas (QRIS)
                               </span>
                             )}
+                            {b.bookingMode === 'home_service' && (
+                              <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-200">
+                                🛵 Home Service{b.distanceKm ? ` • ${b.distanceKm} km` : ''}
+                              </span>
+                            )}
                           </div>
 
                           {/* Row 2: Service Name, Capster (if any), Price */}
@@ -2980,7 +3165,14 @@ export default function BarberDashboard() {
                               </>
                             )}
                             <span className="text-neutral-300">•</span>
-                            <span className="font-mono font-medium text-neutral-700">{formatRupiah(b.price)}</span>
+                            <span className="font-mono font-medium text-neutral-700">
+                              {formatRupiah(b.price)}
+                              {b.bookingMode === 'home_service' && Number(b.shippingFee || 0) > 0 && (
+                                <span className="text-[10.5px] text-amber-800 ml-1">
+                                  (termasuk ongkir {formatRupiah(b.shippingFee)})
+                                </span>
+                              )}
+                            </span>
                           </div>
 
                           {/* Row 3: Scheduled Date and Time (Clean, without WA info) */}
@@ -2988,6 +3180,30 @@ export default function BarberDashboard() {
                             <Clock className="w-3.5 h-3.5 text-neutral-400 shrink-0" /> 
                             <strong className="text-neutral-700 font-semibold">{b.date} • {b.time} WIB</strong>
                           </div>
+
+                          {/* Home Service Customer Address & Google Maps Route */}
+                          {b.bookingMode === 'home_service' && (b.customerAddress || (b.customerLat && b.customerLng)) && (
+                            <div className="mt-1.5 p-2.5 rounded-xl bg-amber-50/70 border border-amber-200/70 text-[11px] text-amber-950 space-y-1.5 max-w-lg">
+                              {b.customerAddress && (
+                                <div className="flex items-start gap-1.5">
+                                  <MapPin className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                                  <span className="leading-relaxed">{b.customerAddress}</span>
+                                </div>
+                              )}
+                              {isValidCoords({ lat: b.customerLat, lng: b.customerLng }) && (
+                                <a
+                                  href={buildGoogleMapsDirectionsUrl(barber?.features?.locationCoords, { lat: b.customerLat, lng: b.customerLng })}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#285844] hover:bg-[#1E4334] text-white font-bold text-[10.5px] transition-colors"
+                                >
+                                  <Navigation className="w-3 h-3" />
+                                  <span>Buka Rute Google Maps</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
+                            </div>
+                          )}
 
                           {/* Note if customer provided any */}
                           {b.note && (
@@ -3485,8 +3701,21 @@ export default function BarberDashboard() {
                       }`}
                     >
                       <div className="flex-1">
-                        <div className="flex items-center gap-2 mb-1">
+                        <div className="flex items-center flex-wrap gap-2 mb-1">
                           <h3 className="font-display font-bold text-base text-[#171717]">{srv.name}</h3>
+                          {(() => {
+                            const modeInfo = SERVICE_MODES.find((m) => m.id === normalizeServiceMode(srv.serviceMode)) || SERVICE_MODES[0];
+                            const modeCls = modeInfo.id === 'home_service'
+                              ? 'bg-amber-100 text-amber-900 border border-amber-200'
+                              : modeInfo.id === 'hybrid'
+                                ? 'bg-blue-50 text-blue-800 border border-blue-200'
+                                : 'bg-neutral-100 text-neutral-700 border border-neutral-200';
+                            return (
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${modeCls}`}>
+                                {modeInfo.badge}
+                              </span>
+                            );
+                          })()}
                           {srv.tag && (
                             <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#D9E5DC] text-[#285844] font-semibold">
                               {srv.tag}
@@ -4773,7 +5002,7 @@ export default function BarberDashboard() {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full border border-neutral-200 shadow-2xl relative"
+              className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full max-h-[92vh] overflow-y-auto border border-neutral-200 shadow-2xl relative"
             >
               <button 
                 onClick={() => setIsAddServiceOpen(false)}
@@ -4824,6 +5053,42 @@ export default function BarberDashboard() {
                       className="w-full text-sm font-medium p-3 bg-neutral-50 border border-neutral-300 rounded-xl outline-none focus:border-[#285844]"
                     />
                   </div>
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-neutral-700 block mb-1.5">Mode Layanan (POV Pelanggan)</label>
+                  <div className="grid grid-cols-1 gap-2">
+                    {SERVICE_MODES.map((m) => {
+                      const active = newServiceMode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setNewServiceMode(m.id)}
+                          className={`text-left p-2.5 rounded-xl border transition-all cursor-pointer flex items-start gap-2.5 ${
+                            active
+                              ? 'border-[#285844] bg-[#D9E5DC]/35 shadow-2xs'
+                              : 'border-neutral-200 bg-neutral-50 hover:border-neutral-300'
+                          }`}
+                        >
+                          <div className={`w-4 h-4 rounded-full border-2 mt-0.5 shrink-0 flex items-center justify-center ${
+                            active ? 'border-[#285844] bg-[#285844]' : 'border-neutral-300 bg-white'
+                          }`}>
+                            {active && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-[#171717]">{m.badge}</div>
+                            <div className="text-[10.5px] text-neutral-500 leading-snug mt-0.5">{m.desc}</div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {(newServiceMode === 'home_service' || newServiceMode === 'hybrid') && !isValidCoords(barber?.features?.locationCoords) && (
+                    <p className="text-[10.5px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-2">
+                      ⚠️ Jangan lupa tandai <strong>Titik Lokasi Barber / Basecamp</strong> di tab Profil &amp; Bio agar ongkir Home Service bisa dihitung otomatis.
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -5111,7 +5376,7 @@ export default function BarberDashboard() {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full border border-neutral-200 shadow-2xl relative"
+              className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full max-h-[92vh] overflow-y-auto border border-neutral-200 shadow-2xl relative"
             >
               <button 
                 onClick={() => setIsAddLinkOpen(false)}
@@ -5181,7 +5446,7 @@ export default function BarberDashboard() {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full border border-neutral-200 shadow-2xl relative"
+              className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full max-h-[92vh] overflow-y-auto border border-neutral-200 shadow-2xl relative"
             >
               <button 
                 onClick={() => setIsAddTeamOpen(false)}

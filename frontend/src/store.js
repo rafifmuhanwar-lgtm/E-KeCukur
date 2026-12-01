@@ -62,7 +62,10 @@ export const mapSupabaseBarber = (row, _allServices = []) => {
     duration: s.duration ? s.duration : (s.duration_minutes ? `${s.duration_minutes}m` : '45m'),
     tag: s.tag || (s.price >= 100000 ? 'Premium' : s.price <= 30000 ? 'Hemat' : 'Layanan'),
     active: s.is_active !== false && s.active !== false,
-    desc: s.description || s.desc || ''
+    desc: s.description || s.desc || '',
+    serviceMode: (s.serviceMode === 'home_service' || s.serviceMode === 'hybrid' || s.serviceMode === 'studio')
+      ? s.serviceMode
+      : (s.service_mode === 'home_service' || s.service_mode === 'hybrid' ? s.service_mode : 'studio')
   }));
 
   const rawLookbook = Array.isArray(row.lookbook) ? row.lookbook : [];
@@ -625,10 +628,13 @@ export const useStore = create((set, get) => ({
           });
 
             const rawPrice = Number(row.total_price) || 0;
+            const hasBreakdown = row.service_price !== undefined && row.service_price !== null;
             // Bersihkan kode unik jika booking QRIS tersimpan dengan 3 digit unik (misal 50.758 -> 50.000)
-            const cleanPrice = (rawPrice > 1000 && (rawPrice % 1000) >= 100 && row.payment_method === 'QRIS')
-              ? rawPrice - (rawPrice % 1000)
-              : rawPrice;
+            const cleanPrice = hasBreakdown
+              ? (Number(row.service_price) || 0) + (Number(row.shipping_fee) || 0)
+              : (rawPrice > 1000 && (rawPrice % 1000) >= 100 && row.payment_method === 'QRIS')
+                ? rawPrice - (rawPrice % 1000)
+                : rawPrice;
 
             return {
               id: row.id,
@@ -645,6 +651,13 @@ export const useStore = create((set, get) => ({
               paymentMethod: row.payment_method === 'QRIS' ? 'QRIS' : (row.payment_method || 'Tunai'),
               paymentStatus: row.payment_status || 'UNPAID',
               price: cleanPrice,
+              servicePrice: hasBreakdown ? Number(row.service_price) : cleanPrice,
+              shippingFee: Number(row.shipping_fee) || 0,
+              distanceKm: row.distance_km !== undefined && row.distance_km !== null ? Number(row.distance_km) : null,
+              bookingMode: row.booking_mode || 'studio',
+              customerAddress: row.customer_address || '',
+              customerLat: row.customer_lat !== undefined && row.customer_lat !== null ? Number(row.customer_lat) : null,
+              customerLng: row.customer_lng !== undefined && row.customer_lng !== null ? Number(row.customer_lng) : null,
               rawPrice,
               note: '',
               createdAt: row.created_at
@@ -1250,7 +1263,42 @@ export const useStore = create((set, get) => ({
           p_ticket_token: ticketToken
         };
         if (booking.capsterId) rpcParams.p_capster_id = String(booking.capsterId);
+        const isHomeServiceBooking = booking.bookingMode === 'home_service';
+        if (isHomeServiceBooking) {
+          rpcParams.p_booking_mode = 'home_service';
+          rpcParams.p_shipping_fee = Number(booking.shippingFee) || 0;
+          if (booking.distanceKm !== undefined && booking.distanceKm !== null) {
+            rpcParams.p_distance_km = Number(booking.distanceKm);
+          }
+          if (booking.customerAddress) rpcParams.p_customer_address = String(booking.customerAddress);
+          if (booking.customerLat !== undefined && booking.customerLat !== null) {
+            rpcParams.p_customer_lat = Number(booking.customerLat);
+          }
+          if (booking.customerLng !== undefined && booking.customerLng !== null) {
+            rpcParams.p_customer_lng = Number(booking.customerLng);
+          }
+        }
         let { data, error } = await supabase.rpc(rpcName, rpcParams);
+
+        // Jika RPC belum di-migrasi ke parameter home service (PGRST202), tangani dengan aman
+        if (error && error.code === 'PGRST202' && isHomeServiceBooking) {
+          if (Number(booking.shippingFee || 0) > 0) {
+            return {
+              success: false,
+              error: 'Fungsi booking Home Service belum di-migrasi di Supabase. Jalankan backend/home_service_migration.sql di SQL Editor Supabase.'
+            };
+          }
+          const legacyParams = { ...rpcParams };
+          delete legacyParams.p_booking_mode;
+          delete legacyParams.p_shipping_fee;
+          delete legacyParams.p_distance_km;
+          delete legacyParams.p_customer_address;
+          delete legacyParams.p_customer_lat;
+          delete legacyParams.p_customer_lng;
+          const legacyRes = await supabase.rpc(rpcName, legacyParams);
+          data = legacyRes.data;
+          error = legacyRes.error;
+        }
 
         // Jika fungsi create_guest_booking_with_capster belum ada di DB Supabase (PGRST202),
         // otomatis fallback ke create_guest_booking_with_ticket agar booking tidak gagal!
@@ -1258,7 +1306,16 @@ export const useStore = create((set, get) => ({
           console.warn('Fungsi create_guest_booking_with_capster belum di-migrasi di DB, fallback ke create_guest_booking_with_ticket');
           const fallbackParams = { ...rpcParams };
           delete fallbackParams.p_capster_id;
-          const fallbackRes = await supabase.rpc('create_guest_booking_with_ticket', fallbackParams);
+          let fallbackRes = await supabase.rpc('create_guest_booking_with_ticket', fallbackParams);
+          if (fallbackRes.error && fallbackRes.error.code === 'PGRST202' && isHomeServiceBooking && Number(booking.shippingFee || 0) === 0) {
+            delete fallbackParams.p_booking_mode;
+            delete fallbackParams.p_shipping_fee;
+            delete fallbackParams.p_distance_km;
+            delete fallbackParams.p_customer_address;
+            delete fallbackParams.p_customer_lat;
+            delete fallbackParams.p_customer_lng;
+            fallbackRes = await supabase.rpc('create_guest_booking_with_ticket', fallbackParams);
+          }
           data = fallbackRes.data;
           error = fallbackRes.error;
 
@@ -1300,7 +1357,32 @@ export const useStore = create((set, get) => ({
     return newBooking;
   },
 
-  // â”€â”€â”€ UPDATE STATUS BOOKING (KONFIRMASI / SELESAI / BATAL) â”€â”€â”€
+  // ─── BATALKAN BOOKING UNPAID (SAAT MODAL QRIS DITUTUP / DIBATALKAN PELANGGAN) ───
+  cancelPendingBooking: async (bookingId, ticketToken) => {
+    if (!bookingId) return { success: false };
+    if (isSupabaseConfigured && ticketToken) {
+      try {
+        await supabase.rpc('cancel_pending_guest_booking', {
+          p_booking_id: bookingId,
+          p_ticket_token: ticketToken
+        });
+      } catch (err) {
+        console.warn('cancel_pending_guest_booking notice:', err?.message);
+      }
+    }
+
+    set((state) => ({
+      bookings: (state.bookings || []).map((b) =>
+        b.id === bookingId && (b.status === 'Menunggu' || b.paymentStatus !== 'PAID')
+          ? { ...b, status: 'Batal' }
+          : b
+      )
+    }));
+
+    return { success: true };
+  },
+
+  // ─── UPDATE STATUS BOOKING (KONFIRMASI / SELESAI / BATAL) ───
   updateBookingStatus: async (id, status) => {
     if (isSupabaseConfigured) {
       try {

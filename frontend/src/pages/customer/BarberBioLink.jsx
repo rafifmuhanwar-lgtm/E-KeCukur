@@ -26,12 +26,17 @@ import {
   Camera,
   Ticket,
   ChevronLeft,
-  Wrench
+  Wrench,
+  Navigation,
+  AlertTriangle,
+  Loader2,
+  Lock
 } from 'lucide-react';
 import { useStore } from '../../store';
 import { getAppDomain } from '../../lib/domain';
 import Logo from '../../components/Logo';
 import VerifiedBadge from '../../components/VerifiedBadge';
+import FreeMapPicker from '../../components/FreeMapPicker';
 import { supabase, isSupabaseConfigured } from '../../lib/supabase';
 import { createQrisPayment, checkQrisPaymentStatus, getDynamicQrisImageUrl } from '../../lib/qrisPayment';
 import { fetchBookingTracking } from '../../lib/bookingTracking';
@@ -44,6 +49,16 @@ import {
   formatDurationLabel,
   isSlotInBreakTime
 } from '../../lib/operatingHours';
+import {
+  SERVICE_MODES,
+  normalizeServiceMode,
+  isValidCoords,
+  parseCoordsFromGoogleMapsUrl,
+  calculateRouteDistance,
+  calculateShippingFee,
+  buildGoogleMapsPinUrl,
+  buildGoogleMapsEmbedUrl
+} from '../../lib/locationMaps';
 
 const getJakartaDateKey = (date = new Date()) => {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -99,6 +114,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
   const activeBarber = useStore((state) => state.activeBarber);
   const authUser = useStore((state) => state.authUser);
   const addBooking = useStore((state) => state.addBooking);
+  const cancelPendingBooking = useStore((state) => state.cancelPendingBooking);
   const bookings = useStore((state) => state.bookings || []);
   const toggleLookbookLike = useStore((state) => state.toggleLookbookLike);
   const isLoading = useStore((state) => state.isLoading);
@@ -391,6 +407,86 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
   const paymentMethod = 'QRIS';
   const [noteStyle, setNoteStyle] = useState('');
 
+  // Home Service & Location States (Cukur Panggilan & Estimasi Ongkir)
+  const [bookingModeChoice, setBookingModeChoice] = useState('studio');
+  const [customerAddress, setCustomerAddress] = useState('');
+  const [customerCoords, setCustomerCoords] = useState(null);
+  const [routeResult, setRouteResult] = useState({
+    key: '',
+    distanceKm: null,
+    durationMinutes: null,
+    source: ''
+  });
+
+  const barberBasecampCoords = useMemo(() => {
+    if (isValidCoords(barber?.features?.locationCoords)) {
+      return barber.features.locationCoords;
+    }
+    return parseCoordsFromGoogleMapsUrl(barber?.mapsUrl);
+  }, [barber?.features?.locationCoords, barber?.mapsUrl]);
+
+  const effectiveServiceMode = normalizeServiceMode(selectedService?.serviceMode || activeServices[0]?.serviceMode);
+  const activeBookingMode = effectiveServiceMode === 'studio'
+    ? 'studio'
+    : effectiveServiceMode === 'home_service'
+      ? 'home_service'
+      : bookingModeChoice;
+
+  const activeRouteKey = (activeBookingMode === 'home_service' && isValidCoords(barberBasecampCoords) && isValidCoords(customerCoords))
+    ? `${barberBasecampCoords.lat},${barberBasecampCoords.lng}->${customerCoords.lat},${customerCoords.lng}`
+    : '';
+
+  // Hitung ulang jarak & durasi rute otomatis setiap titik pelanggan atau basecamp berubah
+  useEffect(() => {
+    if (!activeRouteKey) return undefined;
+    let cancelled = false;
+    calculateRouteDistance(barberBasecampCoords, customerCoords).then((res) => {
+      if (cancelled) return;
+      setRouteResult({
+        key: activeRouteKey,
+        distanceKm: res.distanceKm,
+        durationMinutes: res.durationMinutes,
+        source: res.source
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRouteKey, barberBasecampCoords, customerCoords]);
+
+  const routeMetrics = useMemo(() => {
+    if (!activeRouteKey) {
+      return { distanceKm: null, durationMinutes: null, loading: false, source: '' };
+    }
+    if (routeResult.key !== activeRouteKey) {
+      return { distanceKm: null, durationMinutes: null, loading: true, source: '' };
+    }
+    return {
+      distanceKm: routeResult.distanceKm,
+      durationMinutes: routeResult.durationMinutes,
+      loading: false,
+      source: routeResult.source
+    };
+  }, [activeRouteKey, routeResult]);
+
+  const shippingCalc = useMemo(() => {
+    if (activeBookingMode !== 'home_service') {
+      return { shippingFee: 0, outOfRange: false, missingBarberCoords: false, missingCustomerCoords: false };
+    }
+    if (!isValidCoords(barberBasecampCoords)) {
+      return { shippingFee: 0, outOfRange: false, missingBarberCoords: true, missingCustomerCoords: false };
+    }
+    if (!isValidCoords(customerCoords) || routeMetrics.distanceKm === null) {
+      return { shippingFee: 0, outOfRange: false, missingBarberCoords: false, missingCustomerCoords: true };
+    }
+    const calc = calculateShippingFee(routeMetrics.distanceKm, barber?.features?.homeService);
+    return { ...calc, missingBarberCoords: false, missingCustomerCoords: false };
+  }, [activeBookingMode, barberBasecampCoords, customerCoords, routeMetrics.distanceKm, barber?.features?.homeService]);
+
+  const selectedServiceBasePrice = Number(selectedService ? selectedService.price : (activeServices[0]?.price || 50000));
+  const totalBookingPayable = selectedServiceBasePrice + (Number(shippingCalc.shippingFee) || 0);
+
   // Sinkronisasi dua arah nama pelanggan antara Konsultasi Chat dan Form Booking
   useEffect(() => {
     const syncCustomerName = () => {
@@ -417,6 +513,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
   const [bookingQrisData, setBookingQrisData] = useState(null);
   const [copiedBookingAmount, setCopiedBookingAmount] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [availabilityRefreshTick, setAvailabilityRefreshTick] = useState(0);
   const [activeTicket, setActiveTicket] = useState(() => {
     try {
       if (typeof localStorage !== 'undefined') {
@@ -608,8 +705,13 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
             const capsterMatch = !teamBookingEnabled || !selectedCapsterId ||
               String(b.capsterId) === String(selectedCapsterId) ||
               String(b.capsterName || '').toLowerCase() === String(selectedCapster?.name || '').toLowerCase();
-            const isActive = !['Batal', 'CANCELLED', 'EXPIRED', 'Selesai', 'COMPLETED'].includes(b.status);
-            return dateMatch && capsterMatch && isActive;
+            const isActive = !['Batal', 'CANCELLED', 'EXPIRED', 'Kedaluwarsa', 'Selesai', 'COMPLETED'].includes(b.status);
+            const isExpiredUnpaid =
+              b.status === 'Menunggu' &&
+              b.paymentStatus !== 'PAID' &&
+              b.createdAt &&
+              (Date.now() - new Date(b.createdAt).getTime()) > 15 * 60 * 1000;
+            return dateMatch && capsterMatch && isActive && !isExpiredUnpaid;
           }).map((b) => ({
             start_time: b.time || '10:00',
             end_time: null,
@@ -632,7 +734,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
       active = false;
       clearInterval(refreshTimer);
     };
-  }, [isBookingOpen, isPreview, selectedDate, selectedCapsterId, teamBookingEnabled, barber?.id, barber?.name, bookings, selectedCapster]);
+  }, [isBookingOpen, isPreview, selectedDate, selectedCapsterId, teamBookingEnabled, barber?.id, barber?.name, bookings, selectedCapster, availabilityRefreshTick]);
 
   // Auto-listen when customer is on QRIS payment step
   useEffect(() => {
@@ -659,6 +761,13 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
               date: (selectedDate ? formatDateKey(selectedDate, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : null) || data?.date || 'Hari Ini',
               time: selectedTime || (data?.startTime ? String(data.startTime).substring(0, 5) : (data?.time || '10:00')),
               price: bookingQrisData.basePrice || bookingQrisData.totalAmount || Number(data?.price) || 0,
+              servicePrice: bookingQrisData.servicePrice ?? (bookingQrisData.basePrice || 0),
+              shippingFee: bookingQrisData.shippingFee || 0,
+              distanceKm: bookingQrisData.distanceKm ?? null,
+              bookingMode: bookingQrisData.bookingMode || 'studio',
+              customerAddress: bookingQrisData.customerAddress || '',
+              customerLat: bookingQrisData.customerLat ?? null,
+              customerLng: bookingQrisData.customerLng ?? null,
               paymentMethod: 'QRIS (Lunas Otomatis)'
             };
             setBookingSuccessData(successPayload);
@@ -764,12 +873,30 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
     }
   };
 
+  const handleCancelPendingQris = async () => {
+    if (bookingStep === 'qris' && bookingQrisData?.bookingId && bookingQrisData?.ticketToken) {
+      await cancelPendingBooking(bookingQrisData.bookingId, bookingQrisData.ticketToken);
+      setAvailabilityRefreshTick((t) => t + 1);
+    }
+  };
+
+  const handleCloseBookingModal = async () => {
+    await handleCancelPendingQris();
+    setIsBookingOpen(false);
+    setBookingSuccessData(null);
+    setBookingQrisData(null);
+    setBookingStep('form');
+  };
+
   const handleOpenBooking = (service = null, capsterId = '') => {
     if (maintenanceInfo.isActive) {
       setShowMaintenanceModal(true);
       return;
     }
-    setSelectedService(service || activeServices[0]);
+    const targetService = service || activeServices[0];
+    setSelectedService(targetService);
+    const mode = normalizeServiceMode(targetService?.serviceMode);
+    setBookingModeChoice(mode === 'home_service' ? 'home_service' : 'studio');
     const firstAvailableCapster = teamMembers.find((member) => getCapsterStatus(member) === 'AVAILABLE');
     setSelectedCapsterId(capsterId || firstAvailableCapster?.id || '');
     // Lock capster jika dipilih dari Tab Capster (capsterId dikirim)
@@ -825,9 +952,30 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
       return;
     }
 
+    if (activeBookingMode === 'home_service') {
+      if (!isValidCoords(barberBasecampCoords)) {
+        window.alert('Barber ini belum mengatur titik lokasi basecamp untuk layanan Home Service.');
+        return;
+      }
+      if (!isValidCoords(customerCoords) || routeMetrics.distanceKm === null) {
+        window.alert('Silakan tandai titik lokasi rumah Anda di peta / GPS untuk menghitung estimasi jarak & ongkir.');
+        return;
+      }
+      if (shippingCalc.outOfRange) {
+        window.alert(`Jarak lokasi (${routeMetrics.distanceKm} km) melebihi batas maksimal panggilan (${shippingCalc.maxRadiusKm} km).`);
+        return;
+      }
+      if (!customerAddress.trim()) {
+        window.alert('Silakan isi alamat lengkap & patokan rumah untuk cukur panggilan.');
+        return;
+      }
+    }
+
     setIsSubmitting(true);
     const bookingCode = generateBookingCode();
-    const basePrice = Number(selectedService ? selectedService.price : (activeServices[0]?.price || 50000));
+    const servicePrice = Number(selectedService ? selectedService.price : (activeServices[0]?.price || 50000));
+    const shippingFee = activeBookingMode === 'home_service' ? (Number(shippingCalc.shippingFee) || 0) : 0;
+    const basePrice = servicePrice + shippingFee;
 
     // Kode unik acak 3-digit untuk verifikasi otomatis via QRIS Listener
     const uniqueCode = paymentMethod === 'QRIS' ? Math.floor(100 + Math.random() * 899) : 0;
@@ -855,7 +1003,14 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
       serviceId: selectedService?.id || activeServices[0]?.id,
       status: paymentMethod === 'QRIS' ? 'Menunggu' : 'Terkonfirmasi',
       paymentMethod,
-      price: basePrice, // Nominal bersih layanan cukur (tanpa kode unik untuk dashboard barber & admin)
+      bookingMode: activeBookingMode,
+      servicePrice,
+      shippingFee,
+      distanceKm: activeBookingMode === 'home_service' ? routeMetrics.distanceKm : null,
+      customerAddress: activeBookingMode === 'home_service' ? customerAddress.trim() : '',
+      customerLat: activeBookingMode === 'home_service' ? customerCoords?.lat : null,
+      customerLng: activeBookingMode === 'home_service' ? customerCoords?.lng : null,
+      price: basePrice, // Nominal bersih layanan cukur + ongkir (tanpa kode unik untuk dashboard barber & admin)
       note: noteStyle.trim()
     };
 
@@ -898,6 +1053,13 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
       bookingId: resolvedId,
       ticketToken: saved.ticketToken,
       basePrice,
+      servicePrice,
+      shippingFee,
+      distanceKm: activeBookingMode === 'home_service' ? routeMetrics.distanceKm : null,
+      bookingMode: activeBookingMode,
+      customerAddress: activeBookingMode === 'home_service' ? customerAddress.trim() : '',
+      customerLat: activeBookingMode === 'home_service' ? customerCoords?.lat : null,
+      customerLng: activeBookingMode === 'home_service' ? customerCoords?.lng : null,
       uniqueCode,
       totalAmount: finalPrice,
       customerName: customerName.trim(),
@@ -1701,8 +1863,26 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                         className={`w-full text-left ${isPreview ? 'p-2.5 rounded-xl' : 'p-4 rounded-2xl'} border transition-all cursor-pointer group flex items-center justify-between ${theme.serviceCardBg} ${theme.cardBorder} ${theme.serviceCardHover} shadow-2xs`}
                       >
                         <div className="pr-2 min-w-0">
-                          <div className="flex items-center gap-1.5 mb-0.5">
+                          <div className="flex items-center gap-1.5 mb-0.5 flex-wrap">
                             <h3 className={`font-display font-bold ${isPreview ? 'text-xs' : 'text-sm'} tracking-tight truncate ${theme.textPrimary}`}>{item.name}</h3>
+                            {(() => {
+                              const mode = normalizeServiceMode(item.serviceMode);
+                              if (mode === 'home_service') {
+                                return (
+                                  <span className="text-[8.5px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 shrink-0">
+                                    🛵 Home Service
+                                  </span>
+                                );
+                              }
+                              if (mode === 'hybrid') {
+                                return (
+                                  <span className="text-[8.5px] font-bold px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 shrink-0">
+                                    🔄 Barber / Panggilan
+                                  </span>
+                                );
+                              }
+                              return null;
+                            })()}
                             {item.tag && (
                               <span className={`text-[8.5px] font-mono px-1.5 py-0.5 rounded font-bold shrink-0 ${theme.badgeBg} ${theme.badgeText}`}>
                                 {item.tag}
@@ -2200,19 +2380,32 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
               {activeTab === 'info' && (
                 <motion.div initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.12, ease: 'easeOut' }} className="space-y-2.5 transform-gpu will-change-transform">
                   <div className={`${isPreview ? 'p-2.5 rounded-xl' : 'p-4 rounded-2xl'} border shadow-2xs ${theme.cardBg} ${theme.cardBorder}`}>
-                    <span className={`font-display font-bold ${isPreview ? 'text-[11px]' : 'text-xs'} ${theme.textPrimary} block mb-0.5`}>📍 Alamat Studio:</span>
+                    <span className={`font-display font-bold ${isPreview ? 'text-[11px]' : 'text-xs'} ${theme.textPrimary} block mb-0.5`}>📍 Alamat &amp; Titik Lokasi Barber:</span>
                     <p className={`${isPreview ? 'text-[10px]' : 'text-xs'} leading-relaxed ${theme.textSecondary}`}>
                       {barber.address || 'Alamat belum diatur oleh barber.'}
                     </p>
-                    {barber.mapsUrl && (
+
+                    {isValidCoords(barberBasecampCoords) && !isPreview && (
+                      <div className="mt-3 rounded-xl overflow-hidden border border-neutral-200/80 bg-neutral-100">
+                        <iframe
+                          title="Peta Lokasi Barber"
+                          src={buildGoogleMapsEmbedUrl(barberBasecampCoords.lat, barberBasecampCoords.lng)}
+                          className="w-full h-44 border-0"
+                          loading="lazy"
+                          referrerPolicy="no-referrer-when-downgrade"
+                        />
+                      </div>
+                    )}
+
+                    {(barber.mapsUrl || isValidCoords(barberBasecampCoords)) && (
                       <a
-                        href={barber.mapsUrl}
+                        href={barber.mapsUrl || buildGoogleMapsPinUrl(barberBasecampCoords.lat, barberBasecampCoords.lng)}
                         target="_blank"
                         rel="noreferrer"
-                        className={`mt-2 inline-flex items-center gap-1 ${isPreview ? 'text-[10px]' : 'text-xs'} ${theme.servicePrice} font-bold hover:underline`}
+                        className={`mt-2.5 inline-flex items-center gap-1.5 ${isPreview ? 'text-[10px]' : 'text-xs'} ${theme.servicePrice} font-bold hover:underline`}
                       >
-                        <MapPin className="w-3 h-3" />
-                        <span>Petunjuk Arah Google Maps ↗</span>
+                        <MapPin className="w-3.5 h-3.5" />
+                        <span>Buka Petunjuk Arah Google Maps ↗</span>
                       </a>
                     )}
                   </div>
@@ -2295,8 +2488,8 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                 </div>
                 <button
                   type="button"
-                  onClick={() => { setIsBookingOpen(false); setBookingSuccessData(null); setBookingQrisData(null); setBookingStep('form'); }}
-                  className="p-1.5 rounded-full hover:bg-neutral-100 text-neutral-500"
+                  onClick={() => void handleCloseBookingModal()}
+                  className="p-1.5 rounded-full hover:bg-neutral-100 text-neutral-500 cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -2353,7 +2546,11 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                   <div className="pt-2">
                     <button
                       type="button"
-                      onClick={() => setBookingStep('form')}
+                      onClick={async () => {
+                        await handleCancelPendingQris();
+                        setBookingQrisData(null);
+                        setBookingStep('form');
+                      }}
                       className="w-full py-3 bg-neutral-100 hover:bg-neutral-200 text-neutral-600 font-semibold text-xs rounded-xl transition-all cursor-pointer"
                     >
                       Batalkan / Ubah Jadwal
@@ -2410,6 +2607,20 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                         <span className="text-neutral-500">Metode:</span>
                         <strong className="text-emerald-700 font-semibold">{bookingSuccessData.paymentMethod || 'QRIS (Lunas Otomatis)'}</strong>
                       </div>
+                      {bookingSuccessData.bookingMode === 'home_service' && (
+                        <>
+                          <div className="flex justify-between items-start gap-2">
+                            <span className="text-neutral-500 shrink-0">Lokasi Panggilan:</span>
+                            <strong className="text-neutral-800 text-right font-medium">{bookingSuccessData.customerAddress || '-'}</strong>
+                          </div>
+                          {Number(bookingSuccessData.shippingFee || 0) > 0 && (
+                            <div className="flex justify-between items-center">
+                              <span className="text-neutral-500">Ongkir ({bookingSuccessData.distanceKm} km):</span>
+                              <strong className="font-mono text-amber-800 font-semibold">{formatRupiah(bookingSuccessData.shippingFee)}</strong>
+                            </div>
+                          )}
+                        </>
+                      )}
                       <div className="flex justify-between items-center border-t border-neutral-200 pt-2.5">
                         <span className="text-neutral-500 font-medium">Total Tarif:</span>
                         <strong className="font-mono text-sm font-extrabold text-[#285844]">{formatRupiah(bookingSuccessData.price)}</strong>
@@ -2446,18 +2657,173 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                       onChange={(e) => {
                         if (isServiceLocked) return;
                         const s = activeServices.find(srv => srv.id === e.target.value);
-                        setSelectedService(s || activeServices[0]);
+                        const nextService = s || activeServices[0];
+                        setSelectedService(nextService);
+                        const nextMode = normalizeServiceMode(nextService?.serviceMode);
+                        setBookingModeChoice(nextMode === 'home_service' ? 'home_service' : 'studio');
                       }}
                       disabled={isServiceLocked}
                       className={`w-full text-xs font-semibold p-3 border rounded-xl outline-none text-[#171717] ${isServiceLocked ? 'bg-neutral-100 border-neutral-200 cursor-not-allowed opacity-70' : 'bg-neutral-50 border-neutral-300 cursor-pointer focus:border-[#285844]'}`}
                     >
-                      {activeServices.map((srv) => (
-                        <option key={srv.id} value={srv.id}>
-                          {srv.name} — {formatRupiah(srv.price)} ({srv.duration})
-                        </option>
-                      ))}
+                      {activeServices.map((srv) => {
+                        const modeInfo = SERVICE_MODES.find((m) => m.id === normalizeServiceMode(srv.serviceMode));
+                        return (
+                          <option key={srv.id} value={srv.id}>
+                            {srv.name} ({modeInfo?.shortLabel || 'Di Barber'}) — {formatRupiah(srv.price)} ({srv.duration})
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
+
+                  {/* Mode Pengerjaan (Locked ke Studio / Locked ke Home Service / Hybrid 2 Pilihan) */}
+                  <div>
+                    <label className="text-xs font-semibold text-neutral-700 block mb-1.5">
+                      Lokasi Pengerjaan Cukur:
+                    </label>
+                    {effectiveServiceMode === 'studio' ? (
+                      <div className="p-2.5 rounded-xl bg-neutral-100 border border-neutral-200 text-xs text-neutral-700 flex items-center justify-between gap-2">
+                        <span className="font-semibold flex items-center gap-1.5">
+                          <span>✂️ Datang ke Tempat Barber / Studio</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-neutral-500 bg-white px-2 py-0.5 rounded-full border border-neutral-200 shrink-0">
+                          <Lock className="w-2.5 h-2.5" />
+                          <span>Terkunci</span>
+                        </span>
+                      </div>
+                    ) : effectiveServiceMode === 'home_service' ? (
+                      <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-center justify-between gap-2">
+                        <span className="font-bold flex items-center gap-1.5">
+                          <span>🛵 Home Service (Cukur Panggilan ke Rumah)</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-white px-2 py-0.5 rounded-full border border-amber-200 shrink-0">
+                          <Lock className="w-2.5 h-2.5" />
+                          <span>Khusus Panggilan</span>
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setBookingModeChoice('studio')}
+                          className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                            activeBookingMode === 'studio'
+                              ? 'border-[#285844] bg-[#D9E5DC]/40 text-[#171717] shadow-2xs'
+                              : 'border-neutral-200 bg-white text-neutral-600 hover:border-neutral-300'
+                          }`}
+                        >
+                          <div className="text-xs font-bold">✂️ Di Barber</div>
+                          <div className="text-[10px] text-neutral-500 mt-0.5">Tanpa ongkir</div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBookingModeChoice('home_service')}
+                          className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                            activeBookingMode === 'home_service'
+                              ? 'border-[#285844] bg-[#D9E5DC]/40 text-[#171717] shadow-2xs'
+                              : 'border-neutral-200 bg-white text-neutral-600 hover:border-neutral-300'
+                          }`}
+                        >
+                          <div className="text-xs font-bold">🛵 Home Service</div>
+                          <div className="text-[10px] text-neutral-500 mt-0.5">Panggil (+ ongkir)</div>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Navigasi Maps & Estimasi Ongkir (Hanya jika Home Service aktif) */}
+                  {activeBookingMode === 'home_service' && (
+                    <div className="p-3.5 rounded-2xl border border-amber-200 bg-amber-50/40 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                          <Navigation className="w-3.5 h-3.5 text-[#285844]" />
+                          <span>Titik Lokasi Rumah &amp; Ongkir</span>
+                        </span>
+                        {routeMetrics.loading && (
+                          <span className="text-[10px] text-[#285844] font-semibold flex items-center gap-1">
+                            <Loader2 className="w-3 h-3 animate-spin" /> Menghitung...
+                          </span>
+                        )}
+                      </div>
+
+                      {!isValidCoords(barberBasecampCoords) ? (
+                        <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                          <span>
+                            Barber belum mengatur titik lokasi basecamp di profilnya sehingga estimasi jarak &amp; ongkir belum bisa dihitung.
+                          </span>
+                        </div>
+                      ) : (
+                        <>
+                          <FreeMapPicker
+                            value={customerCoords}
+                            originCoords={barberBasecampCoords}
+                            originLabel={barber.name || 'Basecamp Barber'}
+                            pinLabel="Lokasi Rumah Anda"
+                            onChange={(coords, suggestedAddr) => {
+                              setCustomerCoords(coords);
+                              if (suggestedAddr && !customerAddress.trim()) {
+                                setCustomerAddress(suggestedAddr);
+                              }
+                            }}
+                            heightClass="h-44"
+                            compact={true}
+                          />
+
+                          <div>
+                            <label className="text-[11px] font-semibold text-neutral-700 block mb-1">
+                              Alamat Lengkap &amp; Patokan Rumah *
+                            </label>
+                            <textarea
+                              rows={2}
+                              required
+                              value={customerAddress}
+                              onChange={(e) => setCustomerAddress(e.target.value)}
+                              placeholder="Contoh: Jl. Melati No. 14 RT 02/05, pagar hitam sebelah warung"
+                              className="w-full text-xs p-2.5 bg-white border border-neutral-300 rounded-xl outline-none focus:border-[#285844]"
+                            />
+                          </div>
+
+                          {isValidCoords(customerCoords) && routeMetrics.distanceKm !== null && (
+                            <div className={`p-3 rounded-xl border text-xs space-y-1.5 ${
+                              shippingCalc.outOfRange
+                                ? 'bg-rose-50 border-rose-200 text-rose-900'
+                                : 'bg-white border-emerald-200 text-neutral-800'
+                            }`}>
+                              <div className="flex items-center justify-between">
+                                <span className="text-neutral-500">Estimasi Jarak Rute:</span>
+                                <strong className="font-mono text-[#285844]">
+                                  {routeMetrics.distanceKm} km (~{routeMetrics.durationMinutes} mnt)
+                                </strong>
+                              </div>
+                              {shippingCalc.outOfRange ? (
+                                <p className="text-[11px] font-semibold text-rose-700">
+                                  ⚠️ Jarak melebihi radius maksimal layanan panggilan ({shippingCalc.maxRadiusKm} km). Silakan pilih mode datang ke barber.
+                                </p>
+                              ) : (
+                                <>
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-neutral-500">Biaya Layanan Cukur:</span>
+                                    <span className="font-mono font-semibold">{formatRupiah(selectedServiceBasePrice)}</span>
+                                  </div>
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-neutral-500">Ongkir Transport Capster:</span>
+                                    <span className="font-mono font-semibold text-amber-800">
+                                      {shippingCalc.shippingFee > 0 ? `+${formatRupiah(shippingCalc.shippingFee)}` : 'Gratis'}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between pt-1.5 border-t border-neutral-100 font-bold">
+                                    <span>Total Pembayaran:</span>
+                                    <span className="font-mono text-sm text-[#285844]">{formatRupiah(totalBookingPayable)}</span>
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
 
                   {teamBookingEnabled && (
                     <div>
@@ -2649,12 +3015,21 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
 
                   <button
                     type="submit"
-                    disabled={isSubmitting || (isSupabaseConfigured && (!availabilityReady || !isSlotAvailable(selectedTime)))}
+                    disabled={
+                      isSubmitting ||
+                      (isSupabaseConfigured && (!availabilityReady || !isSlotAvailable(selectedTime))) ||
+                      (activeBookingMode === 'home_service' && (
+                        routeMetrics.loading ||
+                        shippingCalc.outOfRange ||
+                        shippingCalc.missingBarberCoords ||
+                        shippingCalc.missingCustomerCoords
+                      ))
+                    }
                     className="w-full py-3.5 bg-[#285844] hover:bg-[#1E4334] text-white font-semibold text-xs rounded-xl shadow-sm transition-transform active:scale-95 disabled:opacity-50 cursor-pointer"
                   >
                     {isSubmitting
                       ? 'Memproses Reservasi...'
-                      : `Lanjut Bayar QRIS (${formatRupiah(selectedService?.price || activeServices[0].price)})`}
+                      : `Lanjut Bayar QRIS (${formatRupiah(totalBookingPayable)})`}
                   </button>
                 </form>
               )}

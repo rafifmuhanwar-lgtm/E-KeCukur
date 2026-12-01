@@ -20,6 +20,12 @@ import { useStore, dbToUiStatus } from '../../store';
 import { isSupabaseConfigured } from '../../lib/supabase';
 import { fetchBookingTracking } from '../../lib/bookingTracking';
 import { RazorEMark } from '../../components/Logo';
+import {
+  isValidCoords,
+  parseCoordsFromGoogleMapsUrl,
+  buildGoogleMapsPinUrl,
+  buildGoogleMapsDirectionsUrl
+} from '../../lib/locationMaps';
 
 export default function CustomerTicket() {
   const { id } = useParams();
@@ -119,6 +125,13 @@ export default function CustomerTicket() {
               paymentMethod: data.paymentMethod || 'QRIS',
               paymentStatus: data.paymentStatus || 'UNPAID',
               price: Number(data.price) || 0,
+              servicePrice: data.servicePrice != null ? Number(data.servicePrice) : Number(data.price) || 0,
+              shippingFee: Number(data.shippingFee) || 0,
+              distanceKm: data.distanceKm != null ? Number(data.distanceKm) : null,
+              bookingMode: data.bookingMode || 'studio',
+              customerAddress: data.customerAddress || '',
+              customerLat: data.customerLat != null ? Number(data.customerLat) : null,
+              customerLng: data.customerLng != null ? Number(data.customerLng) : null,
               createdAt: data.createdAt,
               ticketToken
             });
@@ -150,12 +163,20 @@ export default function CustomerTicket() {
       try {
         const ticketData = {
           id: booking.id,
+          ticketToken: booking.ticketToken,
           barberName: booking.barberName,
           barberId: booking.barberId,
           serviceName: booking.serviceName,
           date: booking.date,
           time: booking.time,
           price: booking.price,
+          servicePrice: booking.servicePrice,
+          shippingFee: booking.shippingFee || 0,
+          distanceKm: booking.distanceKm ?? null,
+          bookingMode: booking.bookingMode || 'studio',
+          customerAddress: booking.customerAddress || '',
+          customerLat: booking.customerLat ?? null,
+          customerLng: booking.customerLng ?? null,
           savedAt: Date.now()
         };
         localStorage.setItem('ecukur_active_ticket', JSON.stringify(ticketData));
@@ -348,13 +369,20 @@ export default function CustomerTicket() {
                 </div>
               </div>
               <div className="text-right shrink-0 border-l border-neutral-200/80 pl-3">
-                <span className="text-[10px] text-neutral-400 font-bold uppercase tracking-wider block">Layanan</span>
+                <span className="text-[10px] text-neutral-400 font-bold uppercase tracking-wider block">
+                  {booking.bookingMode === 'home_service' ? '🛵 Home Service' : 'Layanan'}
+                </span>
                 <span className="text-xs font-bold text-[#1B4332] block max-w-[120px] truncate mt-0.5">
                   {booking.serviceName}
                 </span>
                 <span className="text-[11px] font-mono font-bold text-neutral-500 block mt-0.5">
                   {formatRupiah(booking.price)}
                 </span>
+                {booking.bookingMode === 'home_service' && Number(booking.shippingFee || 0) > 0 && (
+                  <span className="text-[9.5px] font-mono text-amber-800 block">
+                    (incl. ongkir {formatRupiah(booking.shippingFee)})
+                  </span>
+                )}
               </div>
             </div>
 
@@ -385,29 +413,60 @@ export default function CustomerTicket() {
               </div>
             </div>
 
-            {/* 4. Lokasi Studio (Jika ada) */}
-            {(matchedBarber?.address || matchedBarber?.locationCity) && (
-              <div className="bg-[#F8F9FA] rounded-2xl p-3 flex items-start gap-2.5 border border-neutral-100/90 shadow-3xs">
-                <MapPin className="w-4 h-4 text-[#1B4332] shrink-0 mt-0.5" />
+            {/* 4. Lokasi Pengerjaan (Home Service vs Studio) */}
+            {booking.bookingMode === 'home_service' ? (
+              <div className="bg-amber-50/70 rounded-2xl p-3 flex items-start gap-2.5 border border-amber-200/80 shadow-3xs">
+                <MapPin className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                 <div className="text-xs min-w-0 flex-1">
-                  <span className="text-[10px] text-neutral-400 font-bold uppercase tracking-wider block">Lokasi Pangkas</span>
-                  <span className="text-neutral-700 block text-[11px] leading-relaxed mt-0.5">
-                    {matchedBarber.address || matchedBarber.locationCity}
+                  <span className="text-[10px] text-amber-800 font-bold uppercase tracking-wider block">
+                    🛵 Alamat Cukur Panggilan{booking.distanceKm ? ` • ${booking.distanceKm} km` : ''}
                   </span>
-                  {matchedBarber.mapsUrl && (
+                  <span className="text-neutral-800 block text-[11px] leading-relaxed mt-0.5">
+                    {booking.customerAddress || 'Alamat pelanggan'}
+                  </span>
+                  {isValidCoords({ lat: booking.customerLat, lng: booking.customerLng }) && (
                     <a
-                      href={matchedBarber.mapsUrl}
+                      href={buildGoogleMapsDirectionsUrl(
+                        matchedBarber?.features?.locationCoords || parseCoordsFromGoogleMapsUrl(matchedBarber?.mapsUrl),
+                        { lat: booking.customerLat, lng: booking.customerLng }
+                      )}
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1B4332] hover:underline mt-1"
                     >
-                      <span>Buka Google Maps</span>
+                      <span>Buka Rute di Google Maps</span>
                       <ExternalLink className="w-3 h-3" />
                     </a>
                   )}
                 </div>
               </div>
-            )}
+            ) : (() => {
+              const barberCoords = matchedBarber?.features?.locationCoords || parseCoordsFromGoogleMapsUrl(matchedBarber?.mapsUrl);
+              const mapsLink = matchedBarber?.mapsUrl || (isValidCoords(barberCoords) ? buildGoogleMapsPinUrl(barberCoords.lat, barberCoords.lng) : '');
+              if (!matchedBarber?.address && !matchedBarber?.locationCity && !mapsLink) return null;
+              return (
+                <div className="bg-[#F8F9FA] rounded-2xl p-3 flex items-start gap-2.5 border border-neutral-100/90 shadow-3xs">
+                  <MapPin className="w-4 h-4 text-[#1B4332] shrink-0 mt-0.5" />
+                  <div className="text-xs min-w-0 flex-1">
+                    <span className="text-[10px] text-neutral-400 font-bold uppercase tracking-wider block">Lokasi Pangkas</span>
+                    <span className="text-neutral-700 block text-[11px] leading-relaxed mt-0.5">
+                      {matchedBarber?.address || matchedBarber?.locationCity || 'Lihat titik lokasi di peta'}
+                    </span>
+                    {mapsLink && (
+                      <a
+                        href={mapsLink}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1B4332] hover:underline mt-1"
+                      >
+                        <span>Buka Google Maps</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* 5. Footer Info: Booking ID (Dengan tombol Copy) & Tagline */}
             <div className="pt-3 border-t border-neutral-100 flex items-center justify-between gap-3">
