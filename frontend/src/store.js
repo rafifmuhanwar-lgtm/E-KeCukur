@@ -655,6 +655,7 @@ export const useStore = create((set, get) => ({
               shippingFee: Number(row.shipping_fee) || 0,
               distanceKm: row.distance_km !== undefined && row.distance_km !== null ? Number(row.distance_km) : null,
               bookingMode: row.booking_mode || 'studio',
+              bookingSource: row.booking_source || 'ONLINE',
               customerAddress: row.customer_address || '',
               customerLat: row.customer_lat !== undefined && row.customer_lat !== null ? Number(row.customer_lat) : null,
               customerLng: row.customer_lng !== undefined && row.customer_lng !== null ? Number(row.customer_lng) : null,
@@ -1380,6 +1381,72 @@ export const useStore = create((set, get) => ({
     }));
 
     return { success: true };
+  },
+
+  // ─── CATAT TRANSAKSI WALK-IN / OFFLINE (KASIR MINI POS BARBER) ───
+  addWalkInTransaction: async (tx) => {
+    const isQris = String(tx.paymentMethod || '').toUpperCase() === 'QRIS';
+    const todayIso = new Date().toLocaleDateString('en-CA');
+    const nowTime = new Date().toTimeString().slice(0, 5);
+    let finalId = `walkin-${Date.now()}`;
+
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const toUuidOrNull = (val) => (typeof val === 'string' && uuidRegex.test(val.trim()) ? val.trim() : null);
+
+    if (isSupabaseConfigured) {
+      try {
+        const { data, error } = await supabase.rpc('create_barber_walkin_transaction', {
+          p_barber_id: tx.barberId,
+          p_service_name: tx.serviceName,
+          p_total_price: Number(tx.price),
+          p_payment_method: isQris ? 'QRIS' : 'CASH',
+          p_customer_name: tx.customerName?.trim() || 'Pelanggan Walk-In',
+          p_capster_id: toUuidOrNull(tx.capsterId),
+          p_capster_name: tx.capsterName || null,
+          p_service_id: toUuidOrNull(tx.serviceId),
+          p_booking_date: todayIso
+        });
+        if (error) throw error;
+        if (data) finalId = data;
+      } catch (err) {
+        console.error('Gagal mencatat transaksi walk-in:', err);
+        return { success: false, error: err?.message || 'Gagal mencatat transaksi walk-in' };
+      }
+    }
+
+    const newBooking = {
+      id: finalId,
+      customerName: tx.customerName?.trim() || 'Pelanggan Walk-In',
+      customerPhone: '-',
+      barberId: tx.barberId,
+      barberName: tx.capsterName || tx.barberName || 'Barbershop',
+      capsterId: tx.capsterId || null,
+      capsterName: tx.capsterName || null,
+      serviceName: tx.serviceName,
+      date: todayIso,
+      time: nowTime,
+      status: isQris ? 'Menunggu' : 'Selesai',
+      paymentMethod: isQris ? 'QRIS' : 'Tunai',
+      paymentStatus: isQris ? 'UNPAID' : 'PAID',
+      price: Number(tx.price) || 0,
+      servicePrice: Number(tx.price) || 0,
+      shippingFee: 0,
+      distanceKm: null,
+      bookingMode: 'studio',
+      bookingSource: 'WALK_IN',
+      customerAddress: '',
+      customerLat: null,
+      customerLng: null,
+      rawPrice: Number(tx.price) || 0,
+      note: '',
+      createdAt: new Date().toISOString()
+    };
+
+    set((state) => ({
+      bookings: [newBooking, ...state.bookings]
+    }));
+
+    return { success: true, booking: newBooking };
   },
 
   // ─── UPDATE STATUS BOOKING (KONFIRMASI / SELESAI / BATAL) ───

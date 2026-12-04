@@ -45,7 +45,8 @@ import {
   Printer,
   Send,
   ArrowLeft,
-  Navigation
+  Navigation,
+  Banknote
 } from 'lucide-react';
 import { toPng, toJpeg } from 'html-to-image';
 import { useStore } from '../../store';
@@ -217,6 +218,7 @@ export default function BarberDashboard() {
   const requestBarberWithdrawal = useStore((state) => state.requestBarberWithdrawal);
   const bookings = useStore((state) => state.bookings);
   const updateBookingStatus = useStore((state) => state.updateBookingStatus);
+  const addWalkInTransaction = useStore((state) => state.addWalkInTransaction);
   const uploadBarberPhoto = useStore((state) => state.uploadBarberPhoto);
   const uploadBarberPortfolioPhoto = useStore((state) => state.uploadBarberPortfolioPhoto);
   const uploadBarberBanner = useStore((state) => state.uploadBarberBanner);
@@ -390,6 +392,14 @@ export default function BarberDashboard() {
     return paidBookings.reduce((sum, b) => sum + (Number(b.price) || 0), 0);
   }, [paidBookings]);
 
+  const qrisPaidBookings = React.useMemo(() => {
+    return paidBookings.filter(b => b.paymentMethod === 'QRIS');
+  }, [paidBookings]);
+
+  const totalQrisBookingRevenue = React.useMemo(() => {
+    return qrisPaidBookings.reduce((sum, b) => sum + (Number(b.price) || 0), 0);
+  }, [qrisPaidBookings]);
+
   const tipsList = React.useMemo(() => {
     return Array.isArray(barber?.tipsHistory) ? barber.tipsHistory : [];
   }, [barber]);
@@ -412,8 +422,6 @@ export default function BarberDashboard() {
   const totalTipRevenue = React.useMemo(() => {
     return tipsList.reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
   }, [tipsList]);
-
-  const totalCombinedRevenue = totalBookingRevenue + totalTipRevenue;
 
   const totalWithdrawn = React.useMemo(() => {
     return (barber?.withdrawalsHistory || [])
@@ -459,26 +467,34 @@ export default function BarberDashboard() {
     );
   }, [barber?.withdrawalsHistory, dismissedPayoutNotifs]);
 
-  const availableBalance = Math.max(0, totalCombinedRevenue - totalWithdrawn);
+  // Hanya dana yang masuk via QRIS (Booking QRIS + Walk-In QRIS + Tip Kopi QRIS) yang masuk ke saldo platform & siap ditarik.
+  // Pembayaran Tunai Walk-In dicatat ke omset bisnis tetapi uang fisiknya langsung diterima barber di tempat.
+  const availableBalance = Math.max(0, totalQrisBookingRevenue + totalTipRevenue - totalWithdrawn);
 
-  // Gabungan Aktivitas Transaksi Masuk Terkini (Realtime Feed)
-  const combinedRecentTransactions = React.useMemo(() => {
+  // Gabungan Aktivitas Transaksi Masuk Lengkap (Online + Walk-In + Tip Kopi)
+  const allCombinedTransactions = React.useMemo(() => {
     const list = [];
     paidBookings.forEach(b => {
+      const isWalkIn = b.bookingSource === 'WALK_IN';
+      const methodLabel = b.paymentMethod === 'QRIS' ? 'QRIS' : 'Tunai';
       list.push({
         id: b.id,
         type: 'BOOKING',
+        source: isWalkIn ? 'Walk-In' : 'Online',
+        paymentMethod: methodLabel,
         title: `Layanan: ${b.serviceName || 'Layanan Barbershop'}`,
         customerName: b.customerName || 'Pelanggan',
         amount: Number(b.price) || 0,
         date: b.createdAt || b.date,
-        badge: 'Reservasi'
+        badge: isWalkIn ? 'Walk-In' : 'Reservasi'
       });
     });
     tipsList.forEach(t => {
       list.push({
         id: t.id,
         type: 'TIP',
+        source: 'Online',
+        paymentMethod: 'QRIS',
         title: `Tip Kopi: ${t.coffeeLabel || 'Traktir Kopi'}`,
         customerName: t.customerName || 'Pelanggan Setia',
         amount: Number(t.amount) || 0,
@@ -486,8 +502,13 @@ export default function BarberDashboard() {
         badge: 'Tip Kopi'
       });
     });
-    return list.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0)).slice(0, 15);
+    return list.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
   }, [paidBookings, tipsList]);
+
+  // 15 Transaksi Terkini untuk tampilan tabel dashboard
+  const combinedRecentTransactions = React.useMemo(() => {
+    return allCombinedTransactions.slice(0, 15);
+  }, [allCombinedTransactions]);
 
   // Active Main Tab
   const [activeTab, setActiveTab] = useState(queryTab || 'profile');
@@ -529,6 +550,26 @@ export default function BarberDashboard() {
     return statsPaidBookings.reduce((sum, b) => sum + (Number(b.price) || 0), 0);
   }, [statsPaidBookings]);
 
+  const statsQrisRevenue = React.useMemo(() => {
+    return statsPaidBookings
+      .filter(b => b.paymentMethod === 'QRIS')
+      .reduce((sum, b) => sum + (Number(b.price) || 0), 0);
+  }, [statsPaidBookings]);
+
+  const statsCashRevenue = React.useMemo(() => {
+    return statsPaidBookings
+      .filter(b => b.paymentMethod !== 'QRIS')
+      .reduce((sum, b) => sum + (Number(b.price) || 0), 0);
+  }, [statsPaidBookings]);
+
+  const statsWalkInCount = React.useMemo(() => {
+    return statsPaidBookings.filter(b => b.bookingSource === 'WALK_IN').length;
+  }, [statsPaidBookings]);
+
+  const statsOnlineCount = React.useMemo(() => {
+    return statsPaidBookings.filter(b => b.bookingSource !== 'WALK_IN').length;
+  }, [statsPaidBookings]);
+
   const statsTipRevenue = React.useMemo(() => {
     return statsTipsList.reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
   }, [statsTipsList]);
@@ -544,6 +585,206 @@ export default function BarberDashboard() {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(''), 2400);
   };
+
+  // ─── WALK-IN / OFFLINE KASIR MINI POS STATE & HANDLERS ───
+  const [isWalkInModalOpen, setIsWalkInModalOpen] = useState(false);
+  const [walkInSubmitting, setWalkInSubmitting] = useState(false);
+  const [walkInQrisData, setWalkInQrisData] = useState(null);
+  const [walkInQrisSuccess, setWalkInQrisSuccess] = useState(false);
+  const [walkInForm, setWalkInForm] = useState({
+    serviceId: '',
+    serviceName: '',
+    isCustomService: false,
+    price: '',
+    customerName: '',
+    capsterId: '',
+    capsterName: '',
+    paymentMethod: 'CASH'
+  });
+
+  const handleOpenWalkInModal = () => {
+    const activeServices = (barber?.services || []).filter(s => s.isActive !== false);
+    const firstSvc = activeServices[0] || null;
+    const members = Array.isArray(barber?.teamMembers) ? barber.teamMembers : [];
+    const firstCapster = members[0] || null;
+
+    setWalkInForm({
+      serviceId: firstSvc ? firstSvc.id : '',
+      serviceName: firstSvc ? firstSvc.name : '',
+      isCustomService: !firstSvc,
+      price: firstSvc ? String(firstSvc.price || '') : '',
+      customerName: '',
+      capsterId: firstCapster ? firstCapster.id : '',
+      capsterName: firstCapster ? firstCapster.name : '',
+      paymentMethod: 'CASH'
+    });
+    setWalkInQrisData(null);
+    setWalkInQrisSuccess(false);
+    setWalkInSubmitting(false);
+    setIsWalkInModalOpen(true);
+  };
+
+  const handleCloseWalkInModal = async () => {
+    if (walkInQrisData?.bookingId && !walkInQrisSuccess) {
+      try {
+        await updateBookingStatus(walkInQrisData.bookingId, 'Batal');
+      } catch {
+        // ignore cancellation cleanup error
+      }
+    }
+    setIsWalkInModalOpen(false);
+    setWalkInQrisData(null);
+    setWalkInQrisSuccess(false);
+  };
+
+  const handleSubmitWalkIn = async (e) => {
+    e.preventDefault();
+    if (!barber?.id) return;
+    const svcName = (walkInForm.serviceName || '').trim();
+    const numericPrice = Number(walkInForm.price || 0);
+    if (!svcName) {
+      showToast('Pilih atau isi nama layanan terlebih dahulu');
+      return;
+    }
+    if (!Number.isFinite(numericPrice) || numericPrice < 1000) {
+      showToast('Masukkan nominal harga minimal Rp 1.000');
+      return;
+    }
+
+    setWalkInSubmitting(true);
+    try {
+      const res = await addWalkInTransaction({
+        barberId: barber.id,
+        barberName: barber.name,
+        serviceId: walkInForm.isCustomService ? null : (walkInForm.serviceId || null),
+        serviceName: svcName,
+        price: numericPrice,
+        paymentMethod: walkInForm.paymentMethod,
+        customerName: walkInForm.customerName.trim() || 'Pelanggan Walk-In',
+        capsterId: walkInForm.capsterId || null,
+        capsterName: walkInForm.capsterName || null
+      });
+
+      if (!res?.success || !res.booking) {
+        showToast(res?.error || 'Gagal mencatat transaksi walk-in');
+        setWalkInSubmitting(false);
+        return;
+      }
+
+      if (walkInForm.paymentMethod === 'CASH') {
+        showToast('✓ Transaksi Walk-In Tunai berhasil dicatat!');
+        setIsWalkInModalOpen(false);
+        setWalkInSubmitting(false);
+        return;
+      }
+
+      // Alur QRIS E-Cukur (Auto-Verify via gateway platform)
+      const bookingId = res.booking.id;
+      let qrisPayload = null;
+
+      try {
+        const apiRes = await fetch('/api/payment/qris/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'BOOKING',
+            bookingId,
+            barberId: barber.id,
+            customerName: walkInForm.customerName.trim() || 'Pelanggan Walk-In',
+            amount: numericPrice
+          })
+        });
+        if (apiRes.ok) {
+          const json = await apiRes.json();
+          if (json?.success && json.payment) {
+            qrisPayload = {
+              bookingId,
+              referenceId: json.payment.referenceId,
+              baseAmount: json.payment.baseAmount || numericPrice,
+              uniqueCode: json.payment.uniqueCode,
+              totalAmount: json.payment.totalAmount,
+              qrisImageUrl: json.payment.qrisImageUrl || json.payment.qrImageUrl || getDynamicQrisImageUrl(json.payment.totalAmount),
+              expiresAt: json.payment.expiresAt
+            };
+          }
+        }
+      } catch {
+        // Fallback ke client-side QRIS insert jika /api tidak berjalan di dev lokal
+      }
+
+      if (!qrisPayload) {
+        const uniqueCode = Math.floor(100 + Math.random() * 899);
+        const totalAmount = numericPrice + uniqueCode;
+        const refId = `ECK-WALKIN-${Date.now().toString(36).toUpperCase()}-${uniqueCode}`;
+        const qrImg = getDynamicQrisImageUrl(totalAmount);
+        const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+
+        if (isSupabaseConfigured && supabase) {
+          await supabase.from('qris_payments').insert({
+            reference_id: refId,
+            type: 'BOOKING',
+            booking_id: bookingId,
+            barber_id: barber.id,
+            customer_name: walkInForm.customerName.trim() || 'Pelanggan Walk-In',
+            base_amount: numericPrice,
+            unique_code: uniqueCode,
+            total_amount: totalAmount,
+            qris_image_url: qrImg,
+            status: 'PENDING',
+            expires_at: expiresAt
+          });
+        }
+
+        qrisPayload = {
+          bookingId,
+          referenceId: refId,
+          baseAmount: numericPrice,
+          uniqueCode,
+          totalAmount,
+          qrisImageUrl: qrImg,
+          expiresAt
+        };
+      }
+
+      setWalkInQrisData(qrisPayload);
+      setWalkInQrisSuccess(false);
+    } catch (err) {
+      showToast(err?.message || 'Terjadi kesalahan saat membuat transaksi');
+    } finally {
+      setWalkInSubmitting(false);
+    }
+  };
+
+  // Polling status pembayaran QRIS Walk-In setiap 2.5 detik
+  useEffect(() => {
+    if (!isWalkInModalOpen || !walkInQrisData?.bookingId || walkInQrisSuccess) return;
+    if (!isSupabaseConfigured || !supabase) return;
+
+    const timer = setInterval(async () => {
+      try {
+        const { data } = await supabase
+          .from('bookings')
+          .select('booking_status, payment_status')
+          .eq('id', walkInQrisData.bookingId)
+          .maybeSingle();
+
+        if (
+          data &&
+          (data.payment_status === 'PAID' ||
+            data.booking_status === 'CONFIRMED' ||
+            data.booking_status === 'COMPLETED')
+        ) {
+          setWalkInQrisSuccess(true);
+          fetchBookingsFromSupabase(true);
+          showToast('✓ Pembayaran QRIS Walk-In terverifikasi otomatis!');
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 2500);
+
+    return () => clearInterval(timer);
+  }, [isWalkInModalOpen, walkInQrisData?.bookingId, walkInQrisSuccess, fetchBookingsFromSupabase]);
 
   // Operating Hours State
   const [openTimeInput, setOpenTimeInput] = useState('');
@@ -713,6 +954,72 @@ export default function BarberDashboard() {
     member: null,
     selectedTarget: 'WALK_IN' // 'WALK_IN' | bookingId
   });
+  const [selectedCapsterFilter, setSelectedCapsterFilter] = useState('ALL');
+
+  // Auto-Sync 2 Arah: Saat admin mengubah status booking di tab Reservasi, status capster otomatis ikut ter-update
+  const handleBookingActionWithCapsterSync = async (booking, nextUiStatus, shortCode) => {
+    const result = await updateBookingStatus(booking.id, nextUiStatus);
+    if (!result?.success) {
+      showToast(`Gagal mengubah booking: ${result?.error || 'akses ditolak'}`);
+      return;
+    }
+
+    if (isBarberPlan && Array.isArray(barber?.teamMembers) && barber.teamMembers.length > 0) {
+      const targetCapsterName = String(booking.capsterName || booking.barberName || '').trim().toLowerCase();
+      const matchedCapster = barber.teamMembers.find((m) =>
+        (booking.capsterId && String(m.id) === String(booking.capsterId)) ||
+        (targetCapsterName && String(m.name || '').trim().toLowerCase() === targetCapsterName)
+      );
+
+      if (nextUiStatus === 'Sedang Dilayani' && matchedCapster) {
+        const updatedMembers = barber.teamMembers.map((m) =>
+          m.id === matchedCapster.id
+            ? {
+                ...m,
+                status: 'CUTTING',
+                activeBookingId: booking.id,
+                activeCustomerName: booking.customerName || 'Pelanggan',
+                cuttingStartedAt: new Date().toISOString()
+              }
+            : m
+        );
+        await updateBarber(barber.id, { teamMembers: updatedMembers });
+        showToast(`✂️ ${matchedCapster.name} mulai melayani ${booking.customerName || 'pelanggan'}!`);
+        return;
+      }
+
+      if (nextUiStatus === 'Selesai' || nextUiStatus === 'Batal') {
+        const hasBoundCapster = barber.teamMembers.some(
+          (m) =>
+            String(m.activeBookingId || '') === String(booking.id) ||
+            (matchedCapster && m.id === matchedCapster.id && m.status === 'CUTTING')
+        );
+        if (hasBoundCapster) {
+          const updatedMembers = barber.teamMembers.map((m) =>
+            String(m.activeBookingId || '') === String(booking.id) ||
+            (matchedCapster && m.id === matchedCapster.id && m.status === 'CUTTING')
+              ? {
+                  ...m,
+                  status: 'AVAILABLE',
+                  activeBookingId: null,
+                  activeCustomerName: null,
+                  cuttingStartedAt: null
+                }
+              : m
+          );
+          await updateBarber(barber.id, { teamMembers: updatedMembers });
+        }
+      }
+    }
+
+    const labelMap = {
+      Terkonfirmasi: `Booking ${shortCode} dikonfirmasi!`,
+      'Sedang Dilayani': `Booking ${shortCode} sedang dilayani!`,
+      Selesai: `Booking ${shortCode} selesai & capster kembali Free!`,
+      Batal: `Booking ${shortCode} dibatalkan.`
+    };
+    showToast(labelMap[nextUiStatus] || `Status booking ${shortCode} diperbarui.`);
+  };
 
   // Filter antrean khusus capster ini
   const getCapsterActiveBookings = (memberId, memberName) => {
@@ -1197,16 +1504,18 @@ export default function BarberDashboard() {
   };
 
   const handleExportCSV = () => {
-    if (!combinedRecentTransactions || combinedRecentTransactions.length === 0) {
+    if (!allCombinedTransactions || allCombinedTransactions.length === 0) {
       showToast('Belum ada data transaksi untuk diekspor');
       return;
     }
 
-    const headers = ['ID Transaksi', 'Tanggal & Waktu', 'Tipe', 'Deskripsi / Layanan', 'Nama Pelanggan', 'Nominal (Rp)', 'Status'];
-    const rows = combinedRecentTransactions.map(tx => [
+    const headers = ['ID Transaksi', 'Tanggal & Waktu', 'Sumber', 'Tipe', 'Metode Bayar', 'Deskripsi / Layanan', 'Nama Pelanggan', 'Nominal (Rp)', 'Status'];
+    const rows = allCombinedTransactions.map(tx => [
       `"${tx.id}"`,
       `"${new Date(tx.date).toLocaleString('id-ID')}"`,
+      `"${tx.source || 'Online'}"`,
       `"${tx.badge || tx.type}"`,
+      `"${tx.paymentMethod || 'QRIS'}"`,
       `"${(tx.title || '').replace(/"/g, '""')}"`,
       `"${(tx.customerName || '').replace(/"/g, '""')}"`,
       Number(tx.amount || 0),
@@ -2350,48 +2659,14 @@ export default function BarberDashboard() {
                               )}
                             </div>
 
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {/* Tombol Toggle Status Libur */}
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  const nextStatus = isOff ? 'AVAILABLE' : 'OFF';
-                                  setUpdatingCapsterId(m.id);
-                                  await updateBarberTeamMember(barber.id, m.id, { status: nextStatus });
-                                  setUpdatingCapsterId(null);
-                                  showToast(nextStatus === 'OFF' ? `🏖️ ${m.name} diubah menjadi Libur / Off` : `🟢 ${m.name} kini kembali Aktif / Free`);
-                                }}
-                                disabled={updatingCapsterId === m.id || isCutting}
-                                className={`px-2.5 py-1.5 rounded-lg text-[10.5px] font-semibold border transition-all cursor-pointer ${
-                                  isOff
-                                    ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300'
-                                    : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-600 border-neutral-300'
-                                }`}
-                                title={isCutting ? 'Selesaikan cukur dulu sebelum libur' : isOff ? 'Aktifkan capster masuk kerja' : 'Set capster libur hari ini'}
-                              >
-                                {isOff ? 'Masuk Kerja' : 'Set Libur'}
-                              </button>
-
-                              {/* Tombol Mulai Cukur */}
-                              <button
-                                type="button"
-                                onClick={() => handleToggleCapsterStatus(m)}
-                                disabled={updatingCapsterId === m.id || isOff}
-                                className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-all disabled:opacity-40 cursor-pointer active:scale-95 ${
-                                  isCutting
-                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
-                                    : 'bg-[#285844] hover:bg-[#1E4334] text-white shadow-xs'
-                                }`}
-                              >
-                                {updatingCapsterId === m.id
-                                  ? 'Menyimpan...'
-                                  : isCutting
-                                  ? 'Selesai Cukur · Set Free'
-                                  : isOff
-                                  ? 'Sedang Libur'
-                                  : 'Mulai Cukur'}
-                              </button>
-                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('bookings')}
+                              className="text-[10.5px] font-semibold text-[#285844] hover:underline flex items-center gap-1 cursor-pointer shrink-0"
+                            >
+                              <span>Atur Live di Reservasi</span>
+                              <ArrowUpRight className="w-3 h-3" />
+                            </button>
                           </div>
                         </div>
                       );
@@ -3091,30 +3366,177 @@ export default function BarberDashboard() {
               
               <div className="bg-white p-6 rounded-2xl border border-neutral-200 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                 <div>
-                  <h2 className="font-display font-bold text-lg text-[#171717]">Reservasi & Booking Masuk</h2>
+                  <h2 className="font-display font-bold text-lg text-[#171717]">Reservasi & Kasir Walk-In</h2>
                   <p className="text-xs text-neutral-500">
-                    Pelanggan yang memesan jam cukur langsung dari link bio kamu.
+                    Pelanggan booking online dari link bio maupun transaksi walk-in / offline di tempat.
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-mono bg-[#D9E5DC] text-[#285844] px-3 py-1.5 rounded-xl font-bold">
-                    {barberBookings.length} Total Reservasi
+                <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={handleOpenWalkInModal}
+                    className="px-3.5 py-2 bg-[#285844] hover:bg-[#1E4334] text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer active:scale-95 whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5 shrink-0" />
+                    <span>Catat Walk-In / Offline</span>
+                  </button>
+                  <span className="text-xs font-mono bg-[#D9E5DC] text-[#285844] px-3 py-1.5 rounded-xl font-bold whitespace-nowrap">
+                    {barberBookings.length} Total Transaksi
                   </span>
                 </div>
               </div>
 
+              {/* Strip Status Capster Live (Operasional 1 Layar untuk Barber Studio) */}
+              {isBarberPlan && Array.isArray(barber?.teamMembers) && barber.teamMembers.length > 0 && (
+                <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Users className="w-4 h-4 text-[#285844]" />
+                      <h3 className="font-display font-bold text-xs text-[#171717]">
+                        Status Capster Live
+                      </h3>
+                      <span className="text-[10.5px] text-neutral-400">
+                        • Klik nama capster untuk filter daftar
+                      </span>
+                    </div>
+                    {selectedCapsterFilter !== 'ALL' && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCapsterFilter('ALL')}
+                        className="text-[11px] font-semibold text-[#285844] hover:underline cursor-pointer"
+                      >
+                        Tampilkan Semua Capster
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {barber.teamMembers.map((m) => {
+                      const isCutting = m.status === 'CUTTING';
+                      const isOff = m.status === 'OFF';
+                      const isFiltered = String(selectedCapsterFilter) === String(m.id);
+
+                      return (
+                        <div
+                          key={m.id}
+                          className={`p-3 rounded-xl border transition-all flex items-center justify-between gap-2 ${
+                            isFiltered
+                              ? 'border-[#285844] bg-emerald-50/40 ring-1 ring-[#285844]/20'
+                              : isCutting
+                              ? 'border-amber-200 bg-amber-50/40'
+                              : isOff
+                              ? 'border-neutral-200 bg-neutral-50 opacity-80'
+                              : 'border-neutral-200 bg-white'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCapsterFilter(isFiltered ? 'ALL' : m.id)}
+                            className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
+                            title="Klik untuk filter reservasi capster ini"
+                          >
+                            <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+                              isCutting
+                                ? 'bg-amber-100 text-amber-800'
+                                : isOff
+                                ? 'bg-neutral-200 text-neutral-500'
+                                : 'bg-emerald-100 text-emerald-800'
+                            }`}>
+                              {(m.name || 'C').charAt(0).toUpperCase()}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-[#171717] truncate flex items-center gap-1.5">
+                                <span className="truncate">{m.name}</span>
+                              </div>
+                              <div className="text-[10.5px] truncate">
+                                {isOff ? (
+                                  <span className="text-neutral-400 font-medium">🏖️ Libur</span>
+                                ) : isCutting ? (
+                                  <span className="text-amber-800 font-semibold">
+                                    ✂️ {m.activeCustomerName || 'Sedang Cukur'}
+                                  </span>
+                                ) : (
+                                  <span className="text-emerald-700 font-semibold">🟢 Free / Siap</span>
+                                )}
+                              </div>
+                            </div>
+                          </button>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            {!isCutting && (
+                              <button
+                                type="button"
+                                disabled={updatingCapsterId === m.id}
+                                onClick={async () => {
+                                  const nextStatus = isOff ? 'AVAILABLE' : 'OFF';
+                                  setUpdatingCapsterId(m.id);
+                                  await updateBarberTeamMember(barber.id, m.id, { status: nextStatus });
+                                  setUpdatingCapsterId(null);
+                                  showToast(nextStatus === 'OFF' ? `🏖️ ${m.name} set Libur` : `🟢 ${m.name} kembali Free`);
+                                }}
+                                className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-neutral-100 hover:bg-neutral-200 text-neutral-600 cursor-pointer"
+                                title={isOff ? 'Aktifkan capster' : 'Set Libur'}
+                              >
+                                {isOff ? 'Masuk' : 'Libur'}
+                              </button>
+                            )}
+                            {!isOff && (
+                              <button
+                                type="button"
+                                disabled={updatingCapsterId === m.id}
+                                onClick={() => handleToggleCapsterStatus(m)}
+                                className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold text-white cursor-pointer transition-all active:scale-95 ${
+                                  isCutting
+                                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                                    : 'bg-[#285844] hover:bg-[#1E4334]'
+                                }`}
+                              >
+                                {updatingCapsterId === m.id ? '...' : isCutting ? 'Selesai' : 'Mulai'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Bookings List */}
               <div className="space-y-3">
-                {barberBookings.length === 0 ? (
-                  <div className="bg-white p-12 text-center rounded-2xl border border-dashed border-neutral-300 text-neutral-500">
-                    <Calendar className="w-10 h-10 mx-auto mb-3 text-neutral-400" />
-                    <p className="font-semibold text-sm">Belum ada booking masuk dari link bio.</p>
-                    <p className="text-xs text-neutral-400 mt-1">
-                      Bagikan link biomu agar followers bisa mulai booking slot waktu.
-                    </p>
-                  </div>
-                ) : (
-                  barberBookings.map((b) => {
+                {(() => {
+                  const filteredBookingsList = selectedCapsterFilter === 'ALL'
+                    ? barberBookings
+                    : barberBookings.filter((b) => {
+                        const selectedMember = (barber?.teamMembers || []).find(
+                          (m) => String(m.id) === String(selectedCapsterFilter)
+                        );
+                        const matchId = b.capsterId && String(b.capsterId) === String(selectedCapsterFilter);
+                        const matchName = selectedMember &&
+                          String(b.capsterName || b.barberName || '').trim().toLowerCase() ===
+                          String(selectedMember.name || '').trim().toLowerCase();
+                        return matchId || matchName;
+                      });
+
+                  if (filteredBookingsList.length === 0) {
+                    return (
+                      <div className="bg-white p-12 text-center rounded-2xl border border-dashed border-neutral-300 text-neutral-500">
+                        <Calendar className="w-10 h-10 mx-auto mb-3 text-neutral-400" />
+                        <p className="font-semibold text-sm">
+                          {selectedCapsterFilter === 'ALL'
+                            ? 'Belum ada booking masuk dari link bio.'
+                            : 'Belum ada transaksi untuk capster yang dipilih.'}
+                        </p>
+                        <p className="text-xs text-neutral-400 mt-1">
+                          {selectedCapsterFilter === 'ALL'
+                            ? 'Bagikan link biomu agar followers bisa mulai booking slot waktu.'
+                            : 'Klik "Tampilkan Semua Capster" untuk melihat seluruh antrean.'}
+                        </p>
+                      </div>
+                    );
+                  }
+
+                  return filteredBookingsList.map((b) => {
                     const shortCode = b.bookingCode || (String(b.id).startsWith('ECK-') ? b.id : `#ECK-${String(b.id).replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase()}`);
 
                     return (
@@ -3137,15 +3559,22 @@ export default function BarberDashboard() {
                             <span className={`text-[10.5px] font-semibold px-2.5 py-0.5 rounded-full ${
                               b.status === 'Terkonfirmasi' 
                                 ? 'bg-emerald-100/80 text-emerald-800 border border-emerald-200' 
+                                : b.status === 'Sedang Dilayani'
+                                ? 'bg-indigo-100/80 text-indigo-800 border border-indigo-200'
                                 : b.status === 'Selesai'
                                 ? 'bg-neutral-100 text-neutral-600 border border-neutral-200'
                                 : 'bg-amber-100/80 text-amber-800 border border-amber-200'
                             }`}>
                               {b.status}
                             </span>
+                            {b.bookingSource === 'WALK_IN' && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                Walk-In
+                              </span>
+                            )}
                             {b.paymentStatus === 'PAID' && (
                               <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                Lunas (QRIS)
+                                Lunas ({b.paymentMethod === 'QRIS' ? 'QRIS' : 'Tunai'})
                               </span>
                             )}
                             {b.bookingMode === 'home_service' && (
@@ -3213,17 +3642,12 @@ export default function BarberDashboard() {
                           )}
                         </div>
 
-                        {/* Action buttons (Clean status controls, WA button removed) */}
+                        {/* Action buttons (Auto-Sync 2 Arah dengan Status Capster) */}
                         <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
                           {b.status === 'Menunggu' && (
                             <button
                               type="button"
-                              onClick={async () => {
-                                const result = await updateBookingStatus(b.id, 'Terkonfirmasi');
-                                showToast(result?.success
-                                  ? `Booking ${shortCode} dikonfirmasi!`
-                                  : `Gagal mengubah booking: ${result?.error || 'akses ditolak'}`);
-                              }}
+                              onClick={() => handleBookingActionWithCapsterSync(b, 'Terkonfirmasi', shortCode)}
                               className="px-3.5 py-2 bg-[#285844] hover:bg-[#1E4334] text-white rounded-xl text-xs font-semibold shadow-xs transition-colors cursor-pointer"
                             >
                               Konfirmasi
@@ -3231,15 +3655,30 @@ export default function BarberDashboard() {
                           )}
 
                           {b.status === 'Terkonfirmasi' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleBookingActionWithCapsterSync(b, 'Sedang Dilayani', shortCode)}
+                                className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
+                              >
+                                <Scissors className="w-3.5 h-3.5" />
+                                <span>Mulai Cukur</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleBookingActionWithCapsterSync(b, 'Selesai', shortCode)}
+                                className="px-3.5 py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+                              >
+                                Tandai Selesai
+                              </button>
+                            </>
+                          )}
+
+                          {b.status === 'Sedang Dilayani' && (
                             <button
                               type="button"
-                              onClick={async () => {
-                                const result = await updateBookingStatus(b.id, 'Selesai');
-                                showToast(result?.success
-                                  ? `Booking ${shortCode} selesai!`
-                                  : `Gagal mengubah booking: ${result?.error || 'akses ditolak'}`);
-                              }}
-                              className="px-3.5 py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+                              onClick={() => handleBookingActionWithCapsterSync(b, 'Selesai', shortCode)}
+                              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors cursor-pointer"
                             >
                               Tandai Selesai
                             </button>
@@ -3254,8 +3693,8 @@ export default function BarberDashboard() {
                         </div>
                       </div>
                     );
-                  })
-                )}
+                  });
+                })()}
               </div>
 
             </motion.div>
@@ -4266,6 +4705,14 @@ export default function BarberDashboard() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    onClick={handleOpenWalkInModal}
+                    className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-[#285844] border border-emerald-200 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer active:scale-95"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Catat Walk-In</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleExportCSV}
                     className="px-3.5 py-2 bg-white hover:bg-neutral-50 text-neutral-700 border border-neutral-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer"
                     title="Unduh laporan riwayat transaksi dalam format CSV"
@@ -4420,9 +4867,9 @@ export default function BarberDashboard() {
                     <div className="flex items-center gap-2">
                       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200/80 text-[11px] font-bold">
                         <Wallet className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>Saldo Siap Ditarik</span>
+                        <span>Saldo QRIS Siap Ditarik</span>
                       </span>
-                      <span className="text-[11px] text-neutral-400 font-medium">Dompet Capster</span>
+                      <span className="text-[11px] text-neutral-400 font-medium">Dompet Platform</span>
                     </div>
 
                     <div className="flex items-baseline gap-2 pt-1">
@@ -4431,11 +4878,19 @@ export default function BarberDashboard() {
                       </h1>
                     </div>
                     <p className="text-xs text-neutral-500">
-                      Total omset masuk dikurangi penarikan yang sudah dicairkan ke rekening kamu.
+                      Khusus omset QRIS (Online + Walk-In QRIS + Tip Kopi) dikurangi penarikan. Uang tunai Walk-In langsung kamu pegang di tempat.
                     </p>
-                    <div className="pt-1 flex items-center gap-2 text-xs">
-                      <span className="font-semibold text-neutral-700">Omset Periode ({PERIOD_OPTIONS.find(p => p.id === statsFilterPeriod)?.label}):</span>
-                      <span className="font-mono font-bold text-emerald-800">{formatRupiah(statsCombinedRevenue)}</span>
+                    <div className="pt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold text-neutral-700">Total Omset Bisnis ({PERIOD_OPTIONS.find(p => p.id === statsFilterPeriod)?.label}):</span>
+                        <span className="font-mono font-bold text-emerald-800">{formatRupiah(statsCombinedRevenue)}</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-neutral-500">
+                        <span>• Tunai di Tempat:</span>
+                        <span className="font-mono font-semibold text-neutral-700">{formatRupiah(statsCashRevenue)}</span>
+                        <span>| QRIS:</span>
+                        <span className="font-mono font-semibold text-emerald-700">{formatRupiah(statsQrisRevenue)}</span>
+                      </div>
                     </div>
                   </div>
 
@@ -4465,7 +4920,7 @@ export default function BarberDashboard() {
                         <span className="w-6 h-6 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
                           <Scissors className="w-3.5 h-3.5" />
                         </span>
-                        <span>Omset Booking</span>
+                        <span>Omset Layanan</span>
                       </div>
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100/80 text-emerald-800">
                         {PERIOD_OPTIONS.find(p => p.id === statsFilterPeriod)?.label}
@@ -4475,7 +4930,7 @@ export default function BarberDashboard() {
                       {formatRupiah(statsBookingRevenue)}
                     </div>
                     <span className="text-[11px] text-emerald-700/80 font-medium mt-1 block">
-                      {statsPaidBookings.length} booking terbayar QRIS
+                      {statsOnlineCount} online • {statsWalkInCount} walk-in
                     </span>
                   </div>
 
@@ -4783,10 +5238,10 @@ export default function BarberDashboard() {
                   <div>
                     <h3 className="font-display font-bold text-sm text-[#171717] flex items-center gap-2">
                       <Receipt className="w-4 h-4 text-neutral-700" />
-                      <span>Aliran Transaksi Terkini (Booking & Tip Kopi)</span>
+                      <span>Aliran Transaksi Terkini (Online, Walk-In & Tip)</span>
                     </h3>
                     <p className="text-xs text-neutral-500 mt-0.5">
-                      Catatan gabungan seluruh pembayaran masuk yang telah terverifikasi via QRIS.
+                      Catatan gabungan seluruh pembayaran layanan (QRIS & Tunai) dan tip kopi pelanggan.
                     </p>
                   </div>
                   <span className="text-xs font-mono font-semibold px-2.5 py-1 bg-neutral-100 text-neutral-700 rounded-lg">
@@ -4807,7 +5262,7 @@ export default function BarberDashboard() {
                     <table className="w-full text-left text-xs">
                       <thead>
                         <tr className="border-b border-neutral-200 text-neutral-500 text-[11px]">
-                          <th className="py-2.5 px-3 font-semibold">Tipe</th>
+                          <th className="py-2.5 px-3 font-semibold">Sumber & Metode</th>
                           <th className="py-2.5 px-3 font-semibold">Deskripsi Layanan / Paket</th>
                           <th className="py-2.5 px-3 font-semibold">Pelanggan</th>
                           <th className="py-2.5 px-3 font-semibold">Nominal</th>
@@ -4818,13 +5273,24 @@ export default function BarberDashboard() {
                         {combinedRecentTransactions.map((tx) => (
                           <tr key={tx.id} className="hover:bg-neutral-50/70 transition-colors">
                             <td className="py-3 px-3">
-                              <span className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold border ${
-                                tx.type === 'BOOKING'
-                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                  : 'bg-amber-50 text-amber-800 border-amber-200'
-                              }`}>
-                                {tx.badge}
-                              </span>
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold border ${
+                                  tx.source === 'Walk-In'
+                                    ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                    : tx.type === 'BOOKING'
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                                }`}>
+                                  {tx.badge}
+                                </span>
+                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                  tx.paymentMethod === 'QRIS'
+                                    ? 'bg-neutral-100 text-neutral-700'
+                                    : 'bg-amber-50 text-amber-800'
+                                }`}>
+                                  {tx.paymentMethod || 'QRIS'}
+                                </span>
+                              </div>
                             </td>
                             <td className="py-3 px-3 font-medium text-neutral-900">
                               {tx.title}
@@ -5864,8 +6330,8 @@ export default function BarberDashboard() {
                           </div>
 
                           <div>
-                            <div className="flex items-center justify-between mb-2 mt-2">
-                              <span className="text-xs font-bold text-[#285844]">Capster Pro</span>
+                            <div className="flex items-center justify-between gap-2 mb-2 mt-2">
+                              <span className="text-xs font-bold text-[#285844] whitespace-nowrap">Capster Pro</span>
                               {capsterPricing.discountLabel && (
                                 <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10.5px] font-bold tracking-tight whitespace-nowrap">
                                   {capsterPricing.discountLabel}
@@ -5909,7 +6375,7 @@ export default function BarberDashboard() {
                             type="button"
                             disabled={isCapsterPlan || isBarberPlan}
                             onClick={() => handleSwitchPlan('capster')}
-                            className={`w-full py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                            className={`w-full px-3 py-2.5 rounded-xl text-[11.5px] font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap ${
                               isCapsterPlan 
                                 ? 'bg-emerald-200 text-emerald-900 cursor-default' 
                                 : isBarberPlan
@@ -5923,9 +6389,9 @@ export default function BarberDashboard() {
                               'Paket di Bawah Barber Studio'
                             ) : (
                               <>
-                                <QrCode className="w-3.5 h-3.5" />
+                                <QrCode className="w-3.5 h-3.5 shrink-0" />
                                 <span>
-                                  Bayar QRIS {selectedDurationMonths > 1 ? `(${selectedDurationMonths} Bln)` : ''} (Rp {Math.round(capsterPricing.amount / 1000)}K)
+                                  Bayar QRIS • Rp {Math.round(capsterPricing.amount / 1000)}K
                                 </span>
                               </>
                             )}
@@ -5942,9 +6408,9 @@ export default function BarberDashboard() {
                           isBarberPlan ? 'border-2 border-amber-500 bg-amber-50/40 shadow-xs' : 'border-neutral-200 bg-white'
                         }`}>
                           <div>
-                            <div className="flex items-center justify-between mb-2 mt-2">
-                              <span className="text-xs font-bold text-amber-900 flex items-center gap-1">
-                                <Crown className="w-3.5 h-3.5 text-amber-600" />
+                            <div className="flex items-center justify-between gap-2 mb-2 mt-2">
+                              <span className="text-xs font-bold text-amber-900 flex items-center gap-1 whitespace-nowrap">
+                                <Crown className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                                 <span>Barber Studio</span>
                               </span>
                               {barberPricing.discountLabel && (
@@ -5990,7 +6456,7 @@ export default function BarberDashboard() {
                             type="button"
                             disabled={isBarberPlan}
                             onClick={() => handleSwitchPlan('barber')}
-                            className={`w-full py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                            className={`w-full px-3 py-2.5 rounded-xl text-[11.5px] font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap ${
                               isBarberPlan 
                                 ? 'bg-amber-200 text-amber-900 cursor-default' 
                                 : 'border-2 border-[#285844] text-[#285844] hover:bg-[#285844] hover:text-white'
@@ -6000,9 +6466,9 @@ export default function BarberDashboard() {
                               'Paket Aktif'
                             ) : (
                               <>
-                                <QrCode className="w-3.5 h-3.5" />
+                                <QrCode className="w-3.5 h-3.5 shrink-0" />
                                 <span>
-                                  Bayar QRIS {selectedDurationMonths > 1 ? `(${selectedDurationMonths} Bln)` : ''} (Rp {Math.round(barberPricing.amount / 1000)}K)
+                                  Bayar QRIS • Rp {Math.round(barberPricing.amount / 1000)}K
                                 </span>
                               </>
                             )}
@@ -6411,6 +6877,282 @@ export default function BarberDashboard() {
             </div>
           );
         })()}
+      </AnimatePresence>
+
+      {/* ─── MODAL KASIR MINI POS (CATAT TRANSAKSI WALK-IN / OFFLINE) ─── */}
+      <AnimatePresence>
+        {isWalkInModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              className="bg-white rounded-3xl border border-neutral-200 shadow-2xl w-full max-w-md overflow-hidden"
+            >
+              <div className="px-6 py-4 border-b border-neutral-100 flex items-center justify-between bg-neutral-50/70">
+                <div>
+                  <h3 className="font-display font-bold text-base text-[#171717]">
+                    {walkInQrisData ? 'Pembayaran QRIS Walk-In' : 'Catat Transaksi Walk-In'}
+                  </h3>
+                  <p className="text-[11px] text-neutral-500">
+                    {walkInQrisData
+                      ? 'Minta pelanggan scan QRIS di bawah untuk verifikasi otomatis.'
+                      : 'Catat pelanggan offline ke laporan & statistik bisnis.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCloseWalkInModal}
+                  className="p-2 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-200/60 rounded-xl transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {walkInQrisData ? (
+                <div className="p-6 space-y-4 text-center">
+                  {walkInQrisSuccess ? (
+                    <div className="py-6 space-y-3">
+                      <div className="w-14 h-14 mx-auto rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                        <CheckCircle2 className="w-8 h-8" />
+                      </div>
+                      <h4 className="font-display font-bold text-lg text-[#171717]">
+                        Pembayaran QRIS Berhasil!
+                      </h4>
+                      <p className="text-xs text-neutral-500">
+                        Dana telah tercatat di Laporan Omset dan masuk ke Saldo QRIS Siap Ditarik.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsWalkInModalOpen(false);
+                          setWalkInQrisData(null);
+                          setWalkInQrisSuccess(false);
+                        }}
+                        className="mt-2 w-full py-2.5 bg-[#285844] hover:bg-[#1E4334] text-white text-xs font-bold rounded-xl cursor-pointer"
+                      >
+                        Selesai & Tutup
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-3">
+                        <span className="text-[11px] font-medium text-emerald-800 block">
+                          Total Tagihan (termasuk kode unik {walkInQrisData.uniqueCode})
+                        </span>
+                        <span className="font-display font-black text-2xl text-[#171717]">
+                          {formatRupiah(walkInQrisData.totalAmount)}
+                        </span>
+                      </div>
+
+                      <div className="bg-white p-3 rounded-2xl border border-neutral-200 inline-block shadow-xs">
+                        <img
+                          src={walkInQrisData.qrisImageUrl}
+                          alt="QRIS Pembayaran Walk-In"
+                          className="w-56 h-56 object-contain mx-auto rounded-xl"
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-center gap-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl py-2 px-3">
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        <span>Menunggu konfirmasi pembayaran QRIS otomatis...</span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleCloseWalkInModal}
+                        className="w-full py-2.5 text-xs font-semibold text-neutral-600 hover:bg-neutral-100 rounded-xl transition-colors cursor-pointer"
+                      >
+                        Batalkan Tagihan QRIS
+                      </button>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <form onSubmit={handleSubmitWalkIn} className="p-6 space-y-4">
+                  {/* Pilih Layanan */}
+                  <div>
+                    <label className="block text-xs font-bold text-neutral-700 mb-1.5">
+                      Layanan Cukur
+                    </label>
+                    <select
+                      value={walkInForm.isCustomService ? '__CUSTOM__' : walkInForm.serviceId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === '__CUSTOM__') {
+                          setWalkInForm(prev => ({
+                            ...prev,
+                            isCustomService: true,
+                            serviceId: '',
+                            serviceName: '',
+                            price: ''
+                          }));
+                        } else {
+                          const svc = (barber?.services || []).find(s => String(s.id) === String(val));
+                          setWalkInForm(prev => ({
+                            ...prev,
+                            isCustomService: false,
+                            serviceId: svc?.id || '',
+                            serviceName: svc?.name || '',
+                            price: svc ? String(svc.price || '') : prev.price
+                          }));
+                        }
+                      }}
+                      className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-medium text-neutral-900 focus:outline-none focus:ring-2 focus:ring-[#285844]/20 focus:border-[#285844]"
+                    >
+                      {(barber?.services || [])
+                        .filter(s => s.isActive !== false)
+                        .map(s => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} — {formatRupiah(s.price)}
+                          </option>
+                        ))}
+                      <option value="__CUSTOM__">+ Layanan / Nominal Custom</option>
+                    </select>
+                  </div>
+
+                  {walkInForm.isCustomService && (
+                    <div>
+                      <label className="block text-xs font-bold text-neutral-700 mb-1.5">
+                        Nama Layanan Custom
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Misal: Potong + Vitamin Rambut"
+                        value={walkInForm.serviceName}
+                        onChange={(e) => setWalkInForm(prev => ({ ...prev, serviceName: e.target.value }))}
+                        className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs text-neutral-900 focus:outline-none focus:ring-2 focus:ring-[#285844]/20 focus:border-[#285844]"
+                      />
+                    </div>
+                  )}
+
+                  {/* Nominal Harga & Nama Pelanggan */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-neutral-700 mb-1.5">
+                        Nominal (Rp)
+                      </label>
+                      <input
+                        type="number"
+                        min={1000}
+                        step={500}
+                        required
+                        placeholder="35000"
+                        value={walkInForm.price}
+                        onChange={(e) => setWalkInForm(prev => ({ ...prev, price: e.target.value }))}
+                        className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-mono font-bold text-neutral-900 focus:outline-none focus:ring-2 focus:ring-[#285844]/20 focus:border-[#285844]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-neutral-700 mb-1.5">
+                        Nama Pelanggan (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Pelanggan Walk-In"
+                        value={walkInForm.customerName}
+                        onChange={(e) => setWalkInForm(prev => ({ ...prev, customerName: e.target.value }))}
+                        className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs text-neutral-900 focus:outline-none focus:ring-2 focus:ring-[#285844]/20 focus:border-[#285844]"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Pilih Capster (untuk Barber Studio dengan Tim) */}
+                  {isBarberPlan && Array.isArray(barber?.teamMembers) && barber.teamMembers.length > 0 && (
+                    <div>
+                      <label className="block text-xs font-bold text-neutral-700 mb-1.5">
+                        Capster yang Mengerjakan
+                      </label>
+                      <select
+                        value={walkInForm.capsterId}
+                        onChange={(e) => {
+                          const member = barber.teamMembers.find(m => String(m.id) === String(e.target.value));
+                          setWalkInForm(prev => ({
+                            ...prev,
+                            capsterId: member?.id || '',
+                            capsterName: member?.name || ''
+                          }));
+                        }}
+                        className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-medium text-neutral-900 focus:outline-none focus:ring-2 focus:ring-[#285844]/20 focus:border-[#285844]"
+                      >
+                        <option value="">Umum / Studio</option>
+                        {barber.teamMembers.map(m => (
+                          <option key={m.id} value={m.id}>{m.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {/* Pilih Metode Pembayaran */}
+                  <div>
+                    <label className="block text-xs font-bold text-neutral-700 mb-1.5">
+                      Metode Pembayaran
+                    </label>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setWalkInForm(prev => ({ ...prev, paymentMethod: 'CASH' }))}
+                        className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+                          walkInForm.paymentMethod === 'CASH'
+                            ? 'border-[#285844] bg-emerald-50/70 ring-2 ring-[#285844]/15'
+                            : 'border-neutral-200 bg-white hover:bg-neutral-50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-[#171717]">
+                          <Banknote className="w-4 h-4 text-amber-600" />
+                          <span>Tunai (Cash)</span>
+                        </div>
+                        <p className="text-[10.5px] text-neutral-500 mt-1">
+                          Catat omset langsung, uang diterima di tempat.
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setWalkInForm(prev => ({ ...prev, paymentMethod: 'QRIS' }))}
+                        className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+                          walkInForm.paymentMethod === 'QRIS'
+                            ? 'border-[#285844] bg-emerald-50/70 ring-2 ring-[#285844]/15'
+                            : 'border-neutral-200 bg-white hover:bg-neutral-50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-[#171717]">
+                          <QrCode className="w-4 h-4 text-emerald-700" />
+                          <span>QRIS E-Cukur</span>
+                        </div>
+                        <p className="text-[10.5px] text-neutral-500 mt-1">
+                          Tampil QRIS & masuk ke Saldo Siap Tarik.
+                        </p>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCloseWalkInModal}
+                      className="px-4 py-2.5 text-xs font-semibold text-neutral-600 hover:bg-neutral-100 rounded-xl transition-colors cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={walkInSubmitting}
+                      className="px-5 py-2.5 bg-[#285844] hover:bg-[#1E4334] text-white text-xs font-bold rounded-xl shadow-xs transition-all cursor-pointer active:scale-95 disabled:opacity-50"
+                    >
+                      {walkInSubmitting
+                        ? 'Memproses...'
+                        : walkInForm.paymentMethod === 'QRIS'
+                        ? 'Buat Tagihan QRIS'
+                        : 'Simpan Transaksi Tunai'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </motion.div>
+          </div>
+        )}
       </AnimatePresence>
 
     </div>
