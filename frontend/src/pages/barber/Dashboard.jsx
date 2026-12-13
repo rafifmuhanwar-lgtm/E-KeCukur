@@ -53,6 +53,7 @@ import { useStore } from '../../store';
 import Logo from '../../components/Logo';
 import BarberBioLink from '../customer/BarberBioLink';
 import FreeMapPicker from '../../components/FreeMapPicker';
+import QrisProofUpload from '../../components/QrisProofUpload';
 import { compressImage } from '../../lib/imageUploader';
 import { getAppDomain } from '../../lib/domain';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
@@ -6959,6 +6960,28 @@ export default function BarberDashboard() {
                       </span>
                       <span>Menunggu konfirmasi pembayaran...</span>
                     </div>
+
+                    <div className="w-full mt-2">
+                      <QrisProofUpload
+                        referenceId={upgradeQrisData.referenceId}
+                        type={upgradeQrisData.type || 'PLAN'}
+                        customerName={barber?.name || 'Owner Barber'}
+                        amount={upgradeQrisData.totalAmount}
+                        onCheckStatus={async () => {
+                          if (!isSupabaseConfigured || !supabase || !upgradeQrisData?.referenceId) return false;
+                          const { data } = await supabase
+                            .from('qris_payments')
+                            .select('status')
+                            .eq('reference_id', upgradeQrisData.referenceId)
+                            .maybeSingle();
+                          if (data?.status === 'PAID') {
+                            setUpgradeSuccess(true);
+                            return true;
+                          }
+                          return false;
+                        }}
+                      />
+                    </div>
                   </div>
                 </div>
               ) : (
@@ -7702,6 +7725,28 @@ export default function BarberDashboard() {
                         <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                         <span>Menunggu konfirmasi pembayaran QRIS otomatis...</span>
                       </div>
+
+                      <QrisProofUpload
+                        referenceId={walkInQrisData.referenceId}
+                        bookingId={walkInQrisData.bookingId}
+                        type="WALK_IN_QRIS"
+                        customerName={walkInForm.customerName || 'Pelanggan Walk-In'}
+                        amount={walkInQrisData.totalAmount}
+                        onCheckStatus={async () => {
+                          if (!isSupabaseConfigured || !supabase || !walkInQrisData?.bookingId) return false;
+                          const { data } = await supabase
+                            .from('bookings')
+                            .select('booking_status, payment_status')
+                            .eq('id', walkInQrisData.bookingId)
+                            .maybeSingle();
+                          if (data && (data.payment_status === 'PAID' || data.booking_status === 'CONFIRMED' || data.booking_status === 'COMPLETED')) {
+                            setWalkInQrisSuccess(true);
+                            fetchBookingsFromSupabase(true);
+                            return true;
+                          }
+                          return false;
+                        }}
+                      />
 
                       <button
                         type="button"

@@ -59,6 +59,7 @@ import {
   buildGoogleMapsPinUrl,
   buildGoogleMapsEmbedUrl
 } from '../../lib/locationMaps';
+import QrisProofUpload from '../../components/QrisProofUpload';
 
 const getJakartaDateKey = (date = new Date()) => {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -2706,6 +2707,53 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                     <span>Menunggu verifikasi pembayaran otomatis...</span>
                   </div>
 
+                  <QrisProofUpload
+                    referenceId={bookingQrisData.referenceId}
+                    bookingId={bookingQrisData.bookingId}
+                    type="BOOKING"
+                    customerName={customerName || 'Pelanggan'}
+                    amount={bookingQrisData.totalAmount}
+                    isDark={theme.isDark}
+                    onCheckStatus={async () => {
+                      if (!isSupabaseConfigured) return false;
+                      const { booking: data } = await fetchBookingTracking(
+                        bookingQrisData.bookingId,
+                        bookingQrisData.ticketToken
+                      );
+                      if (data && (data.paymentStatus === 'PAID' || data.status === 'CONFIRMED')) {
+                        const successPayload = {
+                          id: bookingQrisData.bookingId,
+                          ticketToken: bookingQrisData.ticketToken,
+                          barberName: barber.name,
+                          barberId: barber.id,
+                          serviceName: selectedService?.name || data?.serviceName || activeServices[0]?.name || 'Layanan Cukur',
+                          date: (selectedDate ? formatDateKey(selectedDate, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : null) || data?.date || 'Hari Ini',
+                          time: selectedTime || (data?.startTime ? String(data.startTime).substring(0, 5) : (data?.time || '10:00')),
+                          price: bookingQrisData.basePrice || bookingQrisData.totalAmount || Number(data?.price) || 0,
+                          servicePrice: bookingQrisData.servicePrice ?? (bookingQrisData.basePrice || 0),
+                          shippingFee: bookingQrisData.shippingFee || 0,
+                          distanceKm: bookingQrisData.distanceKm ?? null,
+                          bookingMode: bookingQrisData.bookingMode || 'studio',
+                          customerAddress: bookingQrisData.customerAddress || '',
+                          customerLat: bookingQrisData.customerLat ?? null,
+                          customerLng: bookingQrisData.customerLng ?? null,
+                          paymentMethod: 'QRIS (Lunas Otomatis)',
+                          savedAt: Date.now()
+                        };
+                        setBookingSuccessData(successPayload);
+                        setActiveTicket(successPayload);
+                        try {
+                          if (typeof localStorage !== 'undefined') {
+                            localStorage.setItem('ecukur_active_ticket', JSON.stringify(successPayload));
+                          }
+                        } catch {}
+                        setBookingStep('success');
+                        return true;
+                      }
+                      return false;
+                    }}
+                  />
+
                   <div className="pt-2">
                     <button
                       type="button"
@@ -3308,6 +3356,25 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                           </span>
                           <span>Menunggu pembayaran otomatis...</span>
                         </div>
+                      )}
+
+                      {!effectiveTipQrisData.isDirectCapster && (
+                        <QrisProofUpload
+                          referenceId={effectiveTipQrisData.referenceId}
+                          type="TIP"
+                          customerName={tipperName || 'Pelanggan'}
+                          amount={effectiveTipQrisData.totalAmount}
+                          isDark={theme.isDark}
+                          onCheckStatus={async () => {
+                            if (!effectiveTipQrisData.referenceId) return false;
+                            const statusRes = await checkQrisPaymentStatus(effectiveTipQrisData.referenceId);
+                            if (statusRes?.success && statusRes.status === 'PAID') {
+                              setTipPaid(true);
+                              return true;
+                            }
+                            return false;
+                          }}
+                        />
                       )}
 
                     </div>
