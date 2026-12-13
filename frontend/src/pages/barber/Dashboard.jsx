@@ -1802,84 +1802,225 @@ export default function BarberDashboard() {
   <meta charset="utf-8" />
   <title>Laporan Keuangan - ${escapeHtml(barber?.name || 'E-KeCukur')}</title>
   <style>
-    @page { size: A4; margin: 14mm; }
-    * { box-sizing: border-box; }
-    body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; color: #171717; margin: 0; font-size: 11px; line-height: 1.45; }
-    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #285844; padding-bottom: 12px; margin-bottom: 16px; }
-    .brand { font-size: 18px; font-weight: 800; color: #171717; margin: 0; }
-    .sub { font-size: 11px; color: #525252; margin-top: 2px; }
-    .meta { text-align: right; font-size: 10.5px; color: #525252; }
-    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; }
-    .kpi { border: 1px solid #d4d4d4; border-radius: 10px; padding: 10px 12px; background: #fafafa; }
-    .kpi-label { font-size: 10px; color: #525252; font-weight: 600; text-transform: uppercase; }
-    .kpi-val { font-size: 14px; font-weight: 800; color: #171717; margin-top: 4px; }
+    @page { size: A4; margin: 12mm; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    body {
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      color: #171717;
+      background: #F2F4F7;
+      margin: 0;
+      padding: 14px;
+      font-size: 11px;
+      line-height: 1.45;
+    }
+    .pass-card {
+      position: relative;
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 28px;
+      padding: 24px 26px;
+      box-shadow: 0 12px 30px -10px rgba(27, 67, 50, 0.10);
+      overflow: hidden;
+    }
+    .watermark {
+      position: absolute;
+      top: -18px;
+      right: -18px;
+      width: 140px;
+      height: 140px;
+      border-radius: 999px;
+      border: 18px solid rgba(27, 67, 50, 0.05);
+      pointer-events: none;
+    }
+    .top-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      position: relative;
+      z-index: 2;
+    }
+    .logo-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .logo-dot {
+      width: 28px;
+      height: 28px;
+      border-radius: 999px;
+      background: #111111;
+      color: #ffffff;
+      font-weight: 900;
+      font-size: 14px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .logo-text {
+      font-size: 17px;
+      font-weight: 900;
+      letter-spacing: -0.02em;
+      color: #171717;
+    }
+    .status-pill {
+      background: #E8F5E9;
+      color: #1B4332;
+      border: 1px solid #C8E6C9;
+      border-radius: 999px;
+      padding: 4px 12px;
+      font-size: 10.5px;
+      font-weight: 700;
+    }
+    .pass-title {
+      font-size: 24px;
+      font-weight: 900;
+      color: #1B4332;
+      letter-spacing: -0.02em;
+      margin: 14px 0 3px 0;
+    }
+    .pass-sub {
+      font-size: 11px;
+      color: #6b7280;
+      margin-bottom: 14px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .bento {
+      background: #F8F9FA;
+      border: 1px solid #eceef1;
+      border-radius: 14px;
+      padding: 10px 12px;
+    }
+    .kpi-label {
+      font-size: 9.5px;
+      color: #6b7280;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .kpi-val {
+      font-size: 14px;
+      font-weight: 900;
+      color: #171717;
+      margin-top: 4px;
+    }
+    .tear-line {
+      position: relative;
+      border-top: 2px dashed #e5e7eb;
+      margin: 18px -26px;
+    }
+    .notch-left, .notch-right {
+      position: absolute;
+      top: -11px;
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      background: #F2F4F7;
+      border: 1px solid #e5e7eb;
+    }
+    .notch-left { left: -12px; }
+    .notch-right { right: -12px; }
+    .summary-strip {
+      background: #E8F5E9;
+      border: 1px solid #C8E6C9;
+      color: #1B4332;
+      border-radius: 12px;
+      padding: 8px 12px;
+      font-size: 10.5px;
+      font-weight: 600;
+      margin-bottom: 14px;
+    }
     table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-    th, td { border-bottom: 1px solid #e5e5e5; padding: 7px 8px; text-align: left; font-size: 10.5px; }
-    th { background: #f5f5f5; font-weight: 700; color: #404040; text-transform: uppercase; font-size: 9.5px; }
-    .footer-note { margin-top: 18px; font-size: 10px; color: #737373; text-align: center; }
+    th, td { border-bottom: 1px solid #eef0f2; padding: 7px 8px; text-align: left; font-size: 10.5px; }
+    th {
+      background: #F8F9FA;
+      font-weight: 700;
+      color: #1B4332;
+      text-transform: uppercase;
+      font-size: 9.5px;
+      letter-spacing: 0.03em;
+    }
+    .footer-note { margin-top: 16px; font-size: 10px; color: #737373; text-align: center; }
   </style>
 </head>
 <body>
-  <div class="header">
-    <div>
-      <h1 class="brand">${escapeHtml(barber?.name || 'Barbershop E-KeCukur')}</h1>
-      <div class="sub">${escapeHtml(barber?.locationCity || '')}${barber?.address ? ' • ' + escapeHtml(barber.address) : ''}</div>
+  <div class="pass-card">
+    <div class="watermark"></div>
+    <div class="top-row">
+      <div class="logo-wrap">
+        <span class="logo-dot">e</span>
+        <span class="logo-text">e cukur</span>
+      </div>
+      <span class="status-pill">Periode: ${escapeHtml(periodLabel)}</span>
     </div>
-    <div class="meta">
-      <div><strong>LAPORAN KEUANGAN & OPERASIONAL</strong></div>
-      <div>Periode: <strong>${escapeHtml(periodLabel)}</strong></div>
-      <div>Dicetak: ${escapeHtml(new Date().toLocaleString('id-ID'))}</div>
-    </div>
-  </div>
 
-  <div class="grid">
-    <div class="kpi">
-      <div class="kpi-label">Total Omset Bisnis</div>
-      <div class="kpi-val" style="color:#285844;">${escapeHtml(formatRupiah(statsCombinedRevenue))}</div>
+    <div class="pass-title">Laporan Keuangan</div>
+    <div class="pass-sub">
+      <strong>${escapeHtml(barber?.name || 'Barbershop E-KeCukur')}</strong>
+      ${barber?.locationCity ? ' • ' + escapeHtml(barber.locationCity) : ''}
+      ${barber?.address ? ' • ' + escapeHtml(barber.address) : ''}
+      &nbsp;|&nbsp; Dicetak: ${escapeHtml(new Date().toLocaleString('id-ID'))}
     </div>
-    <div class="kpi">
-      <div class="kpi-label">Omset QRIS</div>
-      <div class="kpi-val">${escapeHtml(formatRupiah(statsQrisRevenue))}</div>
+
+    <div class="grid">
+      <div class="bento">
+        <div class="kpi-label">Total Omset Bisnis</div>
+        <div class="kpi-val" style="color:#1B4332;">${escapeHtml(formatRupiah(statsCombinedRevenue))}</div>
+      </div>
+      <div class="bento">
+        <div class="kpi-label">Omset QRIS</div>
+        <div class="kpi-val">${escapeHtml(formatRupiah(statsQrisRevenue))}</div>
+      </div>
+      <div class="bento">
+        <div class="kpi-label">Tunai di Tempat</div>
+        <div class="kpi-val">${escapeHtml(formatRupiah(statsCashRevenue))}</div>
+      </div>
+      <div class="bento">
+        <div class="kpi-label">Tip (${statsTipsList.length}x)</div>
+        <div class="kpi-val">${escapeHtml(formatRupiah(statsTipRevenue))}</div>
+      </div>
     </div>
-    <div class="kpi">
-      <div class="kpi-label">Tunai di Tempat</div>
-      <div class="kpi-val">${escapeHtml(formatRupiah(statsCashRevenue))}</div>
+
+    <div class="summary-strip">
+      Total Transaksi Layanan: <strong>${statsPaidBookings.length}</strong> (${statsOnlineCount} Online • ${statsWalkInCount} Walk-In) &nbsp;|&nbsp;
+      Saldo QRIS Siap Ditarik Saat Ini: <strong>${escapeHtml(formatRupiah(availableBalance))}</strong>
     </div>
-    <div class="kpi">
-      <div class="kpi-label">Tip Kopi (${statsTipsList.length}x)</div>
-      <div class="kpi-val">${escapeHtml(formatRupiah(statsTipRevenue))}</div>
+
+    <div class="tear-line">
+      <div class="notch-left"></div>
+      <div class="notch-right"></div>
     </div>
-  </div>
 
-  <div style="font-size:10.5px;color:#404040;margin-bottom:12px;">
-    Total Transaksi Layanan: <strong>${statsPaidBookings.length}</strong> (${statsOnlineCount} Online • ${statsWalkInCount} Walk-In) &nbsp;|&nbsp;
-    Saldo QRIS Siap Ditarik Saat Ini: <strong>${escapeHtml(formatRupiah(availableBalance))}</strong>
-  </div>
+    ${capsterSectionHtml}
 
-  ${capsterSectionHtml}
+    <h2 style="margin-top:18px;font-size:12.5px;color:#1B4332;border-bottom:1px solid #e5e7eb;padding-bottom:6px;">
+      Rincian Transaksi (${periodTransactions.length} Data)
+    </h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Waktu</th>
+          <th>Sumber</th>
+          <th>Metode</th>
+          <th>Layanan</th>
+          <th>Capster</th>
+          <th>Pelanggan</th>
+          <th style="text-align:right;">Nominal</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${txRowsHtml}
+      </tbody>
+    </table>
 
-  <h2 style="margin-top:22px;font-size:13px;color:#171717;border-bottom:1px solid #e5e5e5;padding-bottom:6px;">
-    Rincian Transaksi (${periodTransactions.length} Data)
-  </h2>
-  <table>
-    <thead>
-      <tr>
-        <th>Waktu</th>
-        <th>Sumber</th>
-        <th>Metode</th>
-        <th>Layanan</th>
-        <th>Capster</th>
-        <th>Pelanggan</th>
-        <th style="text-align:right;">Nominal</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${txRowsHtml}
-    </tbody>
-  </table>
-
-  <div class="footer-note">
-    Dokumen dibuat otomatis oleh sistem E-KeCukur • Gunakan opsi "Simpan sebagai PDF / Save as PDF" pada dialog cetak.
+    <div class="footer-note">
+      Laporan resmi dibuat otomatis oleh sistem E-KeCukur • Gunakan opsi "Simpan sebagai PDF / Save as PDF" pada dialog cetak.
+    </div>
   </div>
 </body>
 </html>`;
