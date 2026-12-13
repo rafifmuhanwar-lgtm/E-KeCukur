@@ -1,3 +1,5 @@
+import jsQR from 'jsqr';
+
 /**
  * QRIS Payment Gateway Client Helper & Dynamic QRIS Generator
  * Hardened for SEC-001: No local fake payment generation, strictly server-driven.
@@ -29,6 +31,125 @@ export function crc16ccitt(str) {
 }
 
 /**
+ * Validate whether a string is a valid EMVCo / ASPI QRIS payload
+ */
+export function isValidQrisString(str) {
+  if (typeof str !== 'string') return false;
+  const trimmed = str.trim();
+  return trimmed.startsWith('000201') && trimmed.includes('5802ID') && trimmed.length >= 40;
+}
+
+/**
+ * Extract Merchant Name (Tag 59) from a QRIS payload if present
+ */
+export function parseQrisMerchantName(qrisStr) {
+  if (typeof qrisStr !== 'string') return '';
+  let idx = 0;
+  while (idx + 4 <= qrisStr.length) {
+    const tag = qrisStr.slice(idx, idx + 2);
+    const len = parseInt(qrisStr.slice(idx + 2, idx + 4), 10);
+    if (Number.isNaN(len) || len < 0 || idx + 4 + len > qrisStr.length) break;
+    const val = qrisStr.slice(idx + 4, idx + 4 + len);
+    if (tag === '59') return val;
+    if (tag === '63') break;
+    idx += 4 + len;
+  }
+  return '';
+}
+
+/**
+ * Remove existing Tag 54 (amount) from EMVCo QRIS root tags before re-inserting
+ */
+function stripExistingTag54(qrisWithoutCrc) {
+  let out = '';
+  let idx = 0;
+  while (idx + 4 <= qrisWithoutCrc.length) {
+    const tag = qrisWithoutCrc.slice(idx, idx + 2);
+    const len = parseInt(qrisWithoutCrc.slice(idx + 2, idx + 4), 10);
+    if (Number.isNaN(len) || len < 0 || idx + 4 + len > qrisWithoutCrc.length) {
+      out += qrisWithoutCrc.slice(idx);
+      break;
+    }
+    const chunk = qrisWithoutCrc.slice(idx, idx + 4 + len);
+    if (tag !== '54') {
+      out += chunk;
+    }
+    idx += 4 + len;
+  }
+  return out;
+}
+
+/**
+ * Decode static QRIS string from an uploaded QRIS image File in the browser
+ */
+export async function decodeQrisFromImageFile(file) {
+  if (!file) return { success: false, error: 'File tidak ditemukan.' };
+
+  return new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const tryDecode = (targetW, targetH) => {
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          if (!ctx) return null;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          const imageData = ctx.getImageData(0, 0, targetW, targetH);
+          return jsQR(imageData.data, targetW, targetH, { inversionAttempts: 'attemptBoth' });
+        };
+
+        const natW = img.naturalWidth || img.width || 600;
+        const natH = img.naturalHeight || img.height || 600;
+        let decoded = tryDecode(natW, natH);
+
+        if (!decoded && (natW > 1000 || natH > 1000)) {
+          const scale = 900 / Math.max(natW, natH);
+          decoded = tryDecode(Math.round(natW * scale), Math.round(natH * scale));
+        }
+
+        URL.revokeObjectURL(objectUrl);
+
+        if (!decoded?.data) {
+          resolve({
+            success: false,
+            error: 'Kode QR tidak terbaca dari gambar. Pastikan foto QRIS jelas & tidak terpotong.'
+          });
+          return;
+        }
+
+        const qrisString = decoded.data.trim();
+        if (!isValidQrisString(qrisString)) {
+          resolve({
+            success: false,
+            error: 'QR terbaca, tetapi bukan format QRIS Indonesia yang valid.'
+          });
+          return;
+        }
+
+        resolve({
+          success: true,
+          qrisString,
+          merchantName: parseQrisMerchantName(qrisString)
+        });
+      } catch (err) {
+        URL.revokeObjectURL(objectUrl);
+        resolve({ success: false, error: err?.message || 'Gagal membaca gambar QRIS.' });
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve({ success: false, error: 'Gambar tidak valid atau rusak.' });
+    };
+    img.src = objectUrl;
+  });
+}
+
+/**
  * Convert Static QRIS String to Dynamic QRIS with exact amount (Tag 54)
  */
 export function generateDynamicQris(amount, staticQris = MASTER_QRIS_STATIC) {
@@ -43,8 +164,8 @@ export function generateDynamicQris(amount, staticQris = MASTER_QRIS_STATIC) {
     base = base.slice(0, crcIdx);
   }
 
-  // Ubah tipe 010211 (Statis) menjadi 010212 (Dinamis)
-  base = base.replace('010211', '010212');
+  // Hapus Tag 54 lama jika ada, dan ubah tipe 010211 (Statis) menjadi 010212 (Dinamis)
+  base = stripExistingTag54(base).replace('010211', '010212');
 
   // Format Tag 54 (Nominal Transaksi)
   const cleanAmt = Math.round(Number(amount) || 0);

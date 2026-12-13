@@ -13,7 +13,8 @@ import {
   Calendar,
   BarChart2,
   Store,
-  Crown
+  Crown,
+  Download
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import Logo from '../components/Logo';
@@ -1463,6 +1464,17 @@ export default function Home() {
                 Buat Halaman Gratis
               </button>
             </form>
+
+            <div className="mt-5 flex justify-center">
+              <a
+                href="/Guide-Book-Mitra-E-KeCukur.pdf"
+                download="Guide-Book-Mitra-E-KeCukur.pdf"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/25 text-white text-xs font-semibold transition-all"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Unduh Guide Book Mitra (PDF)</span>
+              </a>
+            </div>
           </div>
 
         </div>
@@ -1490,6 +1502,16 @@ export default function Home() {
               <li><a href="#cara-kerja" className="hover:text-white transition-colors">Cara Kerja</a></li>
               <li><a href="#harga" className="hover:text-white transition-colors">Paket & Harga</a></li>
               <li><a href="#faq" className="hover:text-white transition-colors">Pertanyaan Umum (FAQ)</a></li>
+              <li>
+                <a
+                  href="/Guide-Book-Mitra-E-KeCukur.pdf"
+                  download="Guide-Book-Mitra-E-KeCukur.pdf"
+                  className="inline-flex items-center gap-1.5 text-emerald-300 hover:text-white transition-colors font-semibold"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>Guide Book Mitra (PDF)</span>
+                </a>
+              </li>
             </ul>
           </div>
 

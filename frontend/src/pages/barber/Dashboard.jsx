@@ -56,7 +56,7 @@ import FreeMapPicker from '../../components/FreeMapPicker';
 import { compressImage } from '../../lib/imageUploader';
 import { getAppDomain } from '../../lib/domain';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
-import { getDynamicQrisImageUrl } from '../../lib/qrisPayment';
+import { getDynamicQrisImageUrl, decodeQrisFromImageFile } from '../../lib/qrisPayment';
 import {
   DEFAULT_HOME_SERVICE_CONFIG,
   SERVICE_MODES,
@@ -375,6 +375,31 @@ export default function BarberDashboard() {
     });
   }, [barber, bookings]);
 
+  // Daftar yang tampil di tab Reservasi: riwayat Selesai/Batal otomatis hilang setelah 24 jam (tetap tersimpan di Statistik)
+  const visibleReservasiBookings = React.useMemo(() => {
+    const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+    const finishedStatuses = ['Selesai', 'COMPLETED', 'Batal', 'CANCELLED', 'EXPIRED'];
+
+    return barberBookings.filter((b) => {
+      if (!finishedStatuses.includes(b.status)) {
+        return true;
+      }
+
+      const createdAtMs = b.createdAt ? new Date(b.createdAt).getTime() : NaN;
+      let appointmentMs = NaN;
+      if (b.date && /^\d{4}-\d{2}-\d{2}$/.test(String(b.date))) {
+        const timePart = b.time && /^\d{2}:\d{2}/.test(String(b.time)) ? String(b.time).slice(0, 5) : '00:00';
+        appointmentMs = new Date(`${b.date}T${timePart}:00`).getTime();
+      }
+
+      const validTimes = [createdAtMs, appointmentMs].filter((t) => Number.isFinite(t));
+      if (validTimes.length === 0) return true;
+
+      const latestRefMs = Math.max(...validTimes);
+      return nowTimestamp - latestRefMs <= TWENTY_FOUR_HOURS_MS;
+    });
+  }, [barberBookings, nowTimestamp]);
+
   const weeklyChartData = React.useMemo(() => computeWeeklyChartData(barberBookings), [barberBookings]);
 
   // Finansial Terpadu (Layanan Booking + Tip Kopi)
@@ -387,10 +412,6 @@ export default function BarberDashboard() {
       b.status === 'COMPLETED'
     );
   }, [barberBookings]);
-
-  const totalBookingRevenue = React.useMemo(() => {
-    return paidBookings.reduce((sum, b) => sum + (Number(b.price) || 0), 0);
-  }, [paidBookings]);
 
   const qrisPaidBookings = React.useMemo(() => {
     return paidBookings.filter(b => b.paymentMethod === 'QRIS');
@@ -517,13 +538,42 @@ export default function BarberDashboard() {
   const [tipsFilterPeriod, setTipsFilterPeriod] = useState('today');
   const [statsFilterPeriod, setStatsFilterPeriod] = useState('today');
 
-  // Filtered Tip List untuk Tab Tip Kopi
+  const parseTipRecipient = (tip) => {
+    const rawName = String(tip?.customerName || 'Pelanggan Setia');
+    const match = rawName.match(/\s*\[Untuk:\s*([^\]]+)\]\s*$/i);
+    if (match) {
+      return {
+        cleanCustomerName: rawName.replace(match[0], '').trim() || 'Pelanggan Setia',
+        capsterRecipient: match[1].trim()
+      };
+    }
+    return {
+      cleanCustomerName: rawName,
+      capsterRecipient: tip?.capsterName || 'Studio / Umum'
+    };
+  };
+
+  // Filtered Tip List untuk Tab Tip
   const filteredTipsList = React.useMemo(() => {
     return tipsList.filter(t => isRecordInPeriod(t, tipsFilterPeriod, nowTimestamp));
   }, [tipsList, tipsFilterPeriod, nowTimestamp]);
 
   const filteredTipsTotal = React.useMemo(() => {
     return filteredTipsList.reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+  }, [filteredTipsList]);
+
+  // Rekap Tip per Capster (agar tip yang masuk lewat QRIS Studio tetap tercatat per capster)
+  const filteredTipsByCapster = React.useMemo(() => {
+    const summaryMap = new Map();
+    filteredTipsList.forEach((t) => {
+      const { capsterRecipient } = parseTipRecipient(t);
+      const key = capsterRecipient || 'Studio / Umum';
+      const existing = summaryMap.get(key) || { name: key, count: 0, total: 0 };
+      existing.count += 1;
+      existing.total += Number(t.amount) || 0;
+      summaryMap.set(key, existing);
+    });
+    return Array.from(summaryMap.values()).sort((a, b) => b.total - a.total);
   }, [filteredTipsList]);
 
   // Filtered Statistik & Finansial untuk Tab Statistik
@@ -575,6 +625,92 @@ export default function BarberDashboard() {
   }, [statsTipsList]);
 
   const statsCombinedRevenue = statsBookingRevenue + statsTipRevenue;
+
+  // ─── REKAP KEPALA & OMSET PER CAPSTER (MENGIKUTI FILTER PERIODE STATISTIK) ───
+  const capsterPerformanceStats = React.useMemo(() => {
+    const members = Array.isArray(barber?.teamMembers) ? barber.teamMembers : [];
+    const map = new Map();
+
+    members.forEach((m) => {
+      map.set(String(m.id), {
+        id: String(m.id),
+        name: m.name || 'Capster',
+        specialty: m.specialty || '',
+        totalHeads: 0,
+        onlineHeads: 0,
+        walkInHeads: 0,
+        revenue: 0
+      });
+    });
+
+    const unassigned = {
+      id: '__UNASSIGNED__',
+      name: 'Umum / Tanpa Capster',
+      specialty: '',
+      totalHeads: 0,
+      onlineHeads: 0,
+      walkInHeads: 0,
+      revenue: 0
+    };
+
+    statsPaidBookings.forEach((b) => {
+      const bCapId = b.capsterId ? String(b.capsterId) : '';
+      const bCapName = String(b.capsterName || b.barberName || '').trim().toLowerCase();
+      const matchedMember = members.find(
+        (m) =>
+          (bCapId && String(m.id) === bCapId) ||
+          (bCapName && String(m.name || '').trim().toLowerCase() === bCapName)
+      );
+
+      const target = matchedMember ? map.get(String(matchedMember.id)) : unassigned;
+      if (!target) return;
+
+      target.totalHeads += 1;
+      if (b.bookingSource === 'WALK_IN') {
+        target.walkInHeads += 1;
+      } else {
+        target.onlineHeads += 1;
+      }
+      target.revenue += Number(b.price) || 0;
+    });
+
+    const list = Array.from(map.values());
+    if (unassigned.totalHeads > 0) {
+      list.push(unassigned);
+    }
+
+    return list.sort((a, b) => (b.totalHeads - a.totalHeads) || (b.revenue - a.revenue));
+  }, [barber?.teamMembers, statsPaidBookings]);
+
+  // Hitungan kepala hari ini untuk Strip Status Capster Live di Tab Reservasi
+  const todayCapsterHeadcounts = React.useMemo(() => {
+    const members = Array.isArray(barber?.teamMembers) ? barber.teamMembers : [];
+    const todayKey = new Date(nowTimestamp).toLocaleDateString('en-CA');
+    const counts = {};
+
+    members.forEach((m) => {
+      counts[String(m.id)] = 0;
+    });
+
+    paidBookings.forEach((b) => {
+      const createdKey = b.createdAt ? new Date(b.createdAt).toLocaleDateString('en-CA') : '';
+      const isToday = b.date === todayKey || createdKey === todayKey;
+      if (!isToday) return;
+
+      const bCapId = b.capsterId ? String(b.capsterId) : '';
+      const bCapName = String(b.capsterName || b.barberName || '').trim().toLowerCase();
+      const matchedMember = members.find(
+        (m) =>
+          (bCapId && String(m.id) === bCapId) ||
+          (bCapName && String(m.name || '').trim().toLowerCase() === bCapName)
+      );
+      if (matchedMember) {
+        counts[String(matchedMember.id)] = (counts[String(matchedMember.id)] || 0) + 1;
+      }
+    });
+
+    return counts;
+  }, [barber?.teamMembers, paidBookings, nowTimestamp]);
   
   // Mobile drawer toggle for phone preview
   const [showMobilePreview, setShowMobilePreview] = useState(false);
@@ -947,6 +1083,44 @@ export default function BarberDashboard() {
   const [isCompressingTeamPhoto, setIsCompressingTeamPhoto] = useState(false);
   const [updatingCapsterId, setUpdatingCapsterId] = useState(null);
   const teamPhotoInputRef = useRef(null);
+  const [newTeamQrisString, setNewTeamQrisString] = useState('');
+  const [newTeamQrisMerchant, setNewTeamQrisMerchant] = useState('');
+  const [isDecodingTeamQris, setIsDecodingTeamQris] = useState(false);
+  const teamQrisInputRef = useRef(null);
+  const memberQrisTargetIdRef = useRef(null);
+  const memberQrisInputRef = useRef(null);
+
+  const handleDecodeNewTeamQris = async (file) => {
+    if (!file) return;
+    setIsDecodingTeamQris(true);
+    const res = await decodeQrisFromImageFile(file);
+    setIsDecodingTeamQris(false);
+    if (!res.success) {
+      showToast(res.error || 'Gagal membaca QRIS dari gambar');
+      return;
+    }
+    setNewTeamQrisString(res.qrisString);
+    setNewTeamQrisMerchant(res.merchantName || '');
+    showToast(`✓ QRIS terbaca${res.merchantName ? `: ${res.merchantName}` : '!'}`);
+  };
+
+  const handleUploadMemberQris = async (file) => {
+    const targetId = memberQrisTargetIdRef.current;
+    if (!file || !targetId) return;
+    setUpdatingCapsterId(targetId);
+    const res = await decodeQrisFromImageFile(file);
+    if (!res.success) {
+      setUpdatingCapsterId(null);
+      showToast(res.error || 'Gagal membaca QRIS dari gambar');
+      return;
+    }
+    await updateBarberTeamMember(barber.id, targetId, {
+      qrisString: res.qrisString,
+      qrisMerchant: res.merchantName || ''
+    });
+    setUpdatingCapsterId(null);
+    showToast(`✓ QRIS pribadi capster tersimpan${res.merchantName ? ` (${res.merchantName})` : ''}!`);
+  };
 
   // Smart Start Cutting Modal State
   const [startCuttingModal, setStartCuttingModal] = useState({
@@ -1230,14 +1404,14 @@ export default function BarberDashboard() {
     bankName: 'BCA / QRIS',
     accountNumber: '',
     accountHolder: '',
-    thankYouMessage: 'Terima kasih banyak atas tip kopinya! Sehat dan sukses selalu bro 🙏',
+    thankYouMessage: 'Terima kasih banyak atas apresiasinya! Sehat dan sukses selalu.',
     presets: [
-      { id: 'p1', amount: 5000, label: 'Kopi Tubruk', price: '5K', active: true, emoji: '☕' },
-      { id: 'p2', amount: 10000, label: 'Es Kopi Susu', price: '10K', active: true, emoji: '🥤' },
-      { id: 'p3', amount: 20000, label: 'Roti & Kopi', price: '20K', active: true, emoji: '🥐' },
-      { id: 'p4', amount: 35000, label: 'Paket Makan Siang', price: '35K', active: true, emoji: '🍱' },
-      { id: 'p5', amount: 50000, label: 'Traktir Sultan', price: '50K', active: true, emoji: '👑' },
-      { id: 'p6', amount: 100000, label: 'Super Fan Cukur', price: '100K', active: false, emoji: '🔥' },
+      { id: 'p1', amount: 5000, label: 'Kopi Tubruk', price: '5K', active: true },
+      { id: 'p2', amount: 10000, label: 'Es Kopi Susu', price: '10K', active: true },
+      { id: 'p3', amount: 20000, label: 'Roti & Kopi', price: '20K', active: true },
+      { id: 'p4', amount: 35000, label: 'Paket Makan Siang', price: '35K', active: true },
+      { id: 'p5', amount: 50000, label: 'Traktir Sultan', price: '50K', active: true },
+      { id: 'p6', amount: 100000, label: 'Super Fan Cukur', price: '100K', active: false },
     ]
   };
 
@@ -1261,7 +1435,7 @@ export default function BarberDashboard() {
     const newPresets = [...(tippingConfig.presets || [])];
     const target = newPresets[index];
     const currentActive = target.active !== false;
-    const validatedAmount = Math.max(5000, Number(target.amount) || 5000);
+    const validatedAmount = Math.max(2000, Number(target.amount) || 2000);
     newPresets[index] = { 
       ...target, 
       amount: validatedAmount,
@@ -1277,11 +1451,10 @@ export default function BarberDashboard() {
     const newId = `p-${newPresets.length + 1}-${barber?.id || 'preset'}`;
     newPresets.push({
       id: newId,
-      amount: 5000,
-      label: 'Kopi Baru',
-      price: '5K',
-      active: true,
-      emoji: '☕'
+      amount: 2000,
+      label: 'Tip Baru',
+      price: '2K',
+      active: true
     });
     updateBarberTippingConfig(barber.id, { presets: newPresets });
     showToast('Pilihan paket tip baru berhasil ditambahkan!');
@@ -1531,6 +1704,222 @@ export default function BarberDashboard() {
     link.click();
     document.body.removeChild(link);
     showToast('✓ Laporan keuangan berhasil diunduh (CSV)');
+  };
+
+  // ─── CETAK / SIMPAN LAPORAN PDF BERSIH (A4) ───
+  const handleExportPDF = () => {
+    const periodLabel = PERIOD_OPTIONS.find((p) => p.id === statsFilterPeriod)?.label || 'Semua Waktu';
+    const escapeHtml = (val) =>
+      String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const periodTransactions = [];
+    statsPaidBookings.forEach((b) => {
+      periodTransactions.push({
+        date: b.createdAt || b.date,
+        source: b.bookingSource === 'WALK_IN' ? 'Walk-In' : 'Online',
+        method: b.paymentMethod === 'QRIS' ? 'QRIS' : 'Tunai',
+        title: b.serviceName || 'Layanan Barbershop',
+        capster: b.capsterName || b.barberName || '-',
+        customer: b.customerName || 'Pelanggan',
+        amount: Number(b.price) || 0
+      });
+    });
+    statsTipsList.forEach((t) => {
+      periodTransactions.push({
+        date: t.date,
+        source: 'Online',
+        method: 'QRIS',
+        title: `Tip Kopi: ${t.coffeeLabel || 'Traktir Kopi'}`,
+        capster: '-',
+        customer: t.customerName || 'Pelanggan Setia',
+        amount: Number(t.amount) || 0
+      });
+    });
+    periodTransactions.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
+
+    if (periodTransactions.length === 0 && capsterPerformanceStats.length === 0) {
+      showToast('Belum ada data transaksi pada periode ini untuk dicetak');
+      return;
+    }
+
+    const printWin = window.open('', '_blank', 'width=960,height=800');
+    if (!printWin) {
+      showToast('Popup diblokir browser. Izinkan popup untuk mencetak PDF.');
+      return;
+    }
+
+    const capsterSectionHtml = capsterPerformanceStats.length > 0
+      ? `
+        <h2 style="margin-top:22px;font-size:13px;color:#171717;border-bottom:1px solid #e5e5e5;padding-bottom:6px;">
+          Rekap Kepala & Omset per Capster (${escapeHtml(periodLabel)})
+        </h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Nama Capster</th>
+              <th style="text-align:center;">Online</th>
+              <th style="text-align:center;">Walk-In</th>
+              <th style="text-align:center;">Total Kepala</th>
+              <th style="text-align:right;">Total Omset</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${capsterPerformanceStats.map((c) => `
+              <tr>
+                <td><strong>${escapeHtml(c.name)}</strong></td>
+                <td style="text-align:center;">${c.onlineHeads}</td>
+                <td style="text-align:center;">${c.walkInHeads}</td>
+                <td style="text-align:center;"><strong>${c.totalHeads} Kepala</strong></td>
+                <td style="text-align:right;font-weight:700;">${escapeHtml(formatRupiah(c.revenue))}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      `
+      : '';
+
+    const txRowsHtml = periodTransactions.length > 0
+      ? periodTransactions.map((tx) => `
+          <tr>
+            <td>${escapeHtml(new Date(tx.date).toLocaleString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }))}</td>
+            <td>${escapeHtml(tx.source)}</td>
+            <td>${escapeHtml(tx.method)}</td>
+            <td>${escapeHtml(tx.title)}</td>
+            <td>${escapeHtml(tx.capster)}</td>
+            <td>${escapeHtml(tx.customer)}</td>
+            <td style="text-align:right;font-weight:700;color:#285844;">${escapeHtml(formatRupiah(tx.amount))}</td>
+          </tr>
+        `).join('')
+      : '<tr><td colspan="7" style="text-align:center;color:#737373;padding:16px;">Belum ada transaksi pada periode ini.</td></tr>';
+
+    const html = `<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <title>Laporan Keuangan - ${escapeHtml(barber?.name || 'E-KeCukur')}</title>
+  <style>
+    @page { size: A4; margin: 14mm; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; color: #171717; margin: 0; font-size: 11px; line-height: 1.45; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #285844; padding-bottom: 12px; margin-bottom: 16px; }
+    .brand { font-size: 18px; font-weight: 800; color: #171717; margin: 0; }
+    .sub { font-size: 11px; color: #525252; margin-top: 2px; }
+    .meta { text-align: right; font-size: 10.5px; color: #525252; }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; }
+    .kpi { border: 1px solid #d4d4d4; border-radius: 10px; padding: 10px 12px; background: #fafafa; }
+    .kpi-label { font-size: 10px; color: #525252; font-weight: 600; text-transform: uppercase; }
+    .kpi-val { font-size: 14px; font-weight: 800; color: #171717; margin-top: 4px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    th, td { border-bottom: 1px solid #e5e5e5; padding: 7px 8px; text-align: left; font-size: 10.5px; }
+    th { background: #f5f5f5; font-weight: 700; color: #404040; text-transform: uppercase; font-size: 9.5px; }
+    .footer-note { margin-top: 18px; font-size: 10px; color: #737373; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1 class="brand">${escapeHtml(barber?.name || 'Barbershop E-KeCukur')}</h1>
+      <div class="sub">${escapeHtml(barber?.locationCity || '')}${barber?.address ? ' • ' + escapeHtml(barber.address) : ''}</div>
+    </div>
+    <div class="meta">
+      <div><strong>LAPORAN KEUANGAN & OPERASIONAL</strong></div>
+      <div>Periode: <strong>${escapeHtml(periodLabel)}</strong></div>
+      <div>Dicetak: ${escapeHtml(new Date().toLocaleString('id-ID'))}</div>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="kpi">
+      <div class="kpi-label">Total Omset Bisnis</div>
+      <div class="kpi-val" style="color:#285844;">${escapeHtml(formatRupiah(statsCombinedRevenue))}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Omset QRIS</div>
+      <div class="kpi-val">${escapeHtml(formatRupiah(statsQrisRevenue))}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Tunai di Tempat</div>
+      <div class="kpi-val">${escapeHtml(formatRupiah(statsCashRevenue))}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Tip Kopi (${statsTipsList.length}x)</div>
+      <div class="kpi-val">${escapeHtml(formatRupiah(statsTipRevenue))}</div>
+    </div>
+  </div>
+
+  <div style="font-size:10.5px;color:#404040;margin-bottom:12px;">
+    Total Transaksi Layanan: <strong>${statsPaidBookings.length}</strong> (${statsOnlineCount} Online • ${statsWalkInCount} Walk-In) &nbsp;|&nbsp;
+    Saldo QRIS Siap Ditarik Saat Ini: <strong>${escapeHtml(formatRupiah(availableBalance))}</strong>
+  </div>
+
+  ${capsterSectionHtml}
+
+  <h2 style="margin-top:22px;font-size:13px;color:#171717;border-bottom:1px solid #e5e5e5;padding-bottom:6px;">
+    Rincian Transaksi (${periodTransactions.length} Data)
+  </h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Waktu</th>
+        <th>Sumber</th>
+        <th>Metode</th>
+        <th>Layanan</th>
+        <th>Capster</th>
+        <th>Pelanggan</th>
+        <th style="text-align:right;">Nominal</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${txRowsHtml}
+    </tbody>
+  </table>
+
+  <div class="footer-note">
+    Dokumen dibuat otomatis oleh sistem E-KeCukur • Gunakan opsi "Simpan sebagai PDF / Save as PDF" pada dialog cetak.
+  </div>
+</body>
+</html>`;
+
+    printWin.document.open();
+    printWin.document.write(html);
+    printWin.document.close();
+    printWin.focus();
+    setTimeout(() => {
+      printWin.print();
+    }, 250);
+  };
+
+  // Cetak QR Meja khusus area placard (tanpa mencetak sidebar/preview dashboard)
+  const handlePrintQrPlacard = async () => {
+    if (!qrPlacardRef.current) {
+      window.print();
+      return;
+    }
+    try {
+      const dataUrl = await toPng(qrPlacardRef.current, {
+        pixelRatio: 3,
+        cacheBust: true,
+        backgroundColor: '#F7F6F2'
+      });
+      const printWin = window.open('', '_blank', 'width=640,height=760');
+      if (!printWin) {
+        window.print();
+        return;
+      }
+      printWin.document.open();
+      printWin.document.write(`<!doctype html><html><head><title>QR Meja - ${barber?.name || 'E-KeCukur'}</title><style>body{margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#fff;}img{max-width:420px;width:100%;height:auto;}</style></head><body><img src="${dataUrl}" /></body></html>`);
+      printWin.document.close();
+      printWin.focus();
+      setTimeout(() => {
+        printWin.print();
+      }, 250);
+    } catch {
+      window.print();
+    }
   };
   const [withdrawAmount, setWithdrawAmount] = useState('');
   const [withdrawBank, setWithdrawBank] = useState(barber?.payoutAccount?.bankName || 'BCA');
@@ -2169,7 +2558,7 @@ export default function BarberDashboard() {
               { id: 'services', label: 'Menu Layanan', icon: Scissors, show: barber.features?.services !== false },
               { id: 'team', label: 'Tim Capster', icon: Users, show: barber.features?.team === true, badge: (barber.teamMembers || []).length },
               { id: 'bookings', label: 'Reservasi', icon: Calendar, badge: barberBookings.filter(b => b.status === 'Menunggu').length, show: barber.features?.booking !== false },
-              { id: 'tipping', label: 'Tip Kopi', icon: Coffee, show: barber.features?.tipping !== false, badge: (recentTipsCount || 0) + (latestPendingWd || latestRejectedWd || latestCompletedWd ? 1 : 0) || null },
+              { id: 'tipping', label: 'Tip', icon: Coffee, show: barber.features?.tipping !== false, badge: (recentTipsCount || 0) + (latestPendingWd || latestRejectedWd || latestCompletedWd ? 1 : 0) || null },
               { id: 'lookbook', label: 'Portofolio', icon: Eye, show: barber.features?.lookbook !== false },
               { id: 'links', label: 'Tautan', icon: Globe },
               { id: 'design', label: 'Tema', icon: Palette },
@@ -2411,6 +2800,14 @@ export default function BarberDashboard() {
                       isLocked: false
                     },
                     {
+                      key: 'walkIn',
+                      name: 'Kasir Walk-In / Offline (Mini POS)',
+                      desc: 'Aktifkan pencatatan pelanggan walk-in / offline (Tunai & QRIS) langsung dari tab Reservasi dan Statistik.',
+                      icon: Receipt,
+                      active: barber.features?.walkIn !== false,
+                      isLocked: false
+                    },
+                    {
                       key: 'services',
                       name: 'Daftar Layanan & Transparansi Tarif',
                       desc: 'Menampilkan menu potong rambut, durasi pengerjaan, dan harga yang jelas untuk pelanggan.',
@@ -2565,6 +2962,8 @@ export default function BarberDashboard() {
                       setNewTeamSpecialty('');
                       setNewTeamSchedule('Setiap Hari');
                       setNewTeamPhoto('');
+                      setNewTeamQrisString('');
+                      setNewTeamQrisMerchant('');
                       setIsAddTeamOpen(true);
                     }}
                     className="px-3.5 py-2 bg-[#285844] hover:bg-[#1E4334] text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-sm"
@@ -2573,6 +2972,19 @@ export default function BarberDashboard() {
                     <span>Tambah Capster</span>
                   </button>
                 </div>
+
+                {/* Hidden input untuk upload/ganti foto QRIS capster existing */}
+                <input
+                  type="file"
+                  ref={memberQrisInputRef}
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleUploadMemberQris(file);
+                    e.target.value = '';
+                  }}
+                />
 
                 {/* Team member cards */}
                 {(barber.teamMembers || []).length === 0 ? (
@@ -2624,6 +3036,53 @@ export default function BarberDashboard() {
                                 </div>
                                 <p className="text-[11px] text-neutral-500 truncate">{m.specialty || 'Capster Professional'}</p>
                                 <span className="text-[10px] text-neutral-400 font-mono block mt-0.5">{m.schedule || 'Shift Harian'}</span>
+                                <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+                                  {m.qrisString ? (
+                                    <>
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
+                                        <QrCode className="w-3 h-3" />
+                                        <span>QRIS: {m.qrisMerchant || 'Terpasang'}</span>
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={updatingCapsterId === m.id}
+                                        onClick={() => {
+                                          memberQrisTargetIdRef.current = m.id;
+                                          memberQrisInputRef.current?.click();
+                                        }}
+                                        className="text-[10px] font-semibold text-[#285844] hover:underline cursor-pointer"
+                                      >
+                                        Ganti
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={updatingCapsterId === m.id}
+                                        onClick={async () => {
+                                          setUpdatingCapsterId(m.id);
+                                          await updateBarberTeamMember(barber.id, m.id, { qrisString: '', qrisMerchant: '' });
+                                          setUpdatingCapsterId(null);
+                                          showToast(`QRIS pribadi ${m.name} dihapus`);
+                                        }}
+                                        className="text-[10px] font-semibold text-red-600 hover:underline cursor-pointer"
+                                      >
+                                        Hapus
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={updatingCapsterId === m.id}
+                                      onClick={() => {
+                                        memberQrisTargetIdRef.current = m.id;
+                                        memberQrisInputRef.current?.click();
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white hover:bg-neutral-100 text-neutral-700 border border-neutral-300 text-[10px] font-semibold cursor-pointer"
+                                    >
+                                      <QrCode className="w-3 h-3 text-[#285844]" />
+                                      <span>{updatingCapsterId === m.id ? 'Membaca QRIS...' : '+ Pasang QRIS Pribadi'}</span>
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             </div>
 
@@ -3364,24 +3823,28 @@ export default function BarberDashboard() {
           {activeTab === 'bookings' && (
             <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
               
-              <div className="bg-white p-6 rounded-2xl border border-neutral-200 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+              <div className="bg-white p-5 sm:p-6 rounded-2xl border border-neutral-200 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3.5 sm:gap-4">
                 <div>
-                  <h2 className="font-display font-bold text-lg text-[#171717]">Reservasi & Kasir Walk-In</h2>
+                  <h2 className="font-display font-bold text-lg text-[#171717]">
+                    {barber.features?.walkIn !== false ? 'Reservasi & Kasir Walk-In' : 'Reservasi & Booking Masuk'}
+                  </h2>
                   <p className="text-xs text-neutral-500">
-                    Pelanggan booking online dari link bio maupun transaksi walk-in / offline di tempat.
+                    Antrean aktif & transaksi 24 jam terakhir. Riwayat selesai lebih dari 24 jam otomatis tersimpan di Statistik.
                   </p>
                 </div>
-                <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
-                  <button
-                    type="button"
-                    onClick={handleOpenWalkInModal}
-                    className="px-3.5 py-2 bg-[#285844] hover:bg-[#1E4334] text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer active:scale-95 whitespace-nowrap"
-                  >
-                    <Plus className="w-3.5 h-3.5 shrink-0" />
-                    <span>Catat Walk-In / Offline</span>
-                  </button>
-                  <span className="text-xs font-mono bg-[#D9E5DC] text-[#285844] px-3 py-1.5 rounded-xl font-bold whitespace-nowrap">
-                    {barberBookings.length} Total Transaksi
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:justify-end">
+                  {barber.features?.walkIn !== false && (
+                    <button
+                      type="button"
+                      onClick={handleOpenWalkInModal}
+                      className="px-3.5 py-2 bg-[#285844] hover:bg-[#1E4334] text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                      <span>Catat Walk-In / Offline</span>
+                    </button>
+                  )}
+                  <span className="text-xs font-mono bg-[#D9E5DC] text-[#285844] px-3 py-2 rounded-xl font-bold whitespace-nowrap shrink-0">
+                    {visibleReservasiBookings.length} Transaksi
                   </span>
                 </div>
               </div>
@@ -3459,6 +3922,9 @@ export default function BarberDashboard() {
                                   <span className="text-emerald-700 font-semibold">🟢 Free / Siap</span>
                                 )}
                               </div>
+                              <div className="text-[10px] font-mono text-neutral-500 mt-0.5">
+                                Hari ini: <strong className="text-[#171717]">{todayCapsterHeadcounts[String(m.id)] || 0} kepala</strong>
+                              </div>
                             </div>
                           </button>
 
@@ -3506,8 +3972,8 @@ export default function BarberDashboard() {
               <div className="space-y-3">
                 {(() => {
                   const filteredBookingsList = selectedCapsterFilter === 'ALL'
-                    ? barberBookings
-                    : barberBookings.filter((b) => {
+                    ? visibleReservasiBookings
+                    : visibleReservasiBookings.filter((b) => {
                         const selectedMember = (barber?.teamMembers || []).find(
                           (m) => String(m.id) === String(selectedCapsterFilter)
                         );
@@ -3717,7 +4183,7 @@ export default function BarberDashboard() {
                       <span>Pilihan Paket Sawer Tip (Model Saweria)</span>
                     </h3>
                     <p className="text-xs text-neutral-500 mt-0.5">
-                      Kelola nominal cepat yang tampil di link bio kamu. Paling kecil mulai dari <strong>Rp 5.000</strong> dan bisa diaktifkan/dinonaktifkan kapan saja.
+                      Kelola nominal cepat yang tampil di link bio kamu. Paling kecil mulai dari <strong>Rp 2.000</strong> dan bisa diaktifkan/dinonaktifkan kapan saja.
                     </p>
                   </div>
 
@@ -3739,7 +4205,7 @@ export default function BarberDashboard() {
                   {(tippingConfig.presets || []).map((preset, idx) => {
                     const isActive = preset.active !== false;
                     const amountNum = Number(preset.amount || 0);
-                    const isBelowMin = preset.amount !== '' && preset.amount !== null && preset.amount !== undefined && amountNum < 5000;
+                    const isBelowMin = preset.amount !== '' && preset.amount !== null && preset.amount !== undefined && amountNum < 2000;
 
                     return (
                       <div 
@@ -3789,20 +4255,15 @@ export default function BarberDashboard() {
                           </div>
                         </div>
 
-                        {/* Input Nama Paket & Emoji */}
+                        {/* Input Nama Paket */}
                         <div>
                           <label className="text-[11px] font-semibold text-neutral-700 block mb-1">
-                            Nama Paket & Emoji
+                            Nama Paket
                           </label>
                           <div className="flex items-center gap-1.5 w-full min-w-0">
-                            <input 
-                              type="text" 
-                              value={preset.emoji || '☕'}
-                              onChange={(e) => handlePresetChange(idx, 'emoji', e.target.value)}
-                              maxLength={4}
-                              className="w-10 h-8 shrink-0 text-center bg-neutral-50 border border-neutral-200 rounded-lg text-sm outline-none focus:border-neutral-900 focus:bg-white transition-colors"
-                              title="Ganti emoji"
-                            />
+                            <span className="w-8 h-8 shrink-0 flex items-center justify-center bg-amber-50 border border-amber-200/70 rounded-lg text-amber-700">
+                              <Coffee className="w-3.5 h-3.5" />
+                            </span>
                             <input 
                               type="text" 
                               value={preset.label || ''}
@@ -3814,14 +4275,14 @@ export default function BarberDashboard() {
                           </div>
                         </div>
 
-                        {/* Input Nominal Rp (Min 5.000) */}
+                        {/* Input Nominal Rp (Min 2.000) */}
                         <div>
                           <div className="flex items-center justify-between mb-1">
                             <label className="text-[11px] font-semibold text-neutral-700">
                               Nominal Traktir
                             </label>
                             <span className="text-[10px] font-bold text-neutral-500 bg-neutral-100 px-1.5 py-0.5 rounded">
-                              Min. Rp 5.000
+                              Min. Rp 2.000
                             </span>
                           </div>
 
@@ -3844,15 +4305,15 @@ export default function BarberDashboard() {
                                 }}
                                 onBlur={() => {
                                   const num = Number(preset.amount);
-                                  if (!num || num < 5000) {
+                                  if (!num || num < 2000) {
                                     handlePresetChange(idx, {
-                                      amount: 5000,
-                                      price: '5K'
+                                      amount: 2000,
+                                      price: '2K'
                                     });
-                                    showToast('Nominal minimal adalah Rp 5.000 (disesuaikan otomatis)');
+                                    showToast('Nominal minimal adalah Rp 2.000 (disesuaikan otomatis)');
                                   }
                                 }}
-                                placeholder="5.000"
+                                placeholder="2.000"
                                 className={`w-full h-8 pl-8 pr-2 bg-neutral-50 border rounded-lg text-xs font-mono font-bold outline-none transition-all ${
                                   isBelowMin
                                     ? 'border-rose-400 bg-rose-50/20 text-rose-600 focus:border-rose-500'
@@ -3864,42 +4325,42 @@ export default function BarberDashboard() {
                             {/* Quick Stepper Shortcut Buttons */}
                             <button
                               type="button"
-                              disabled={amountNum <= 5000}
+                              disabled={amountNum <= 2000}
                               onClick={() => {
-                                const current = amountNum || 5000;
-                                const nextVal = Math.max(5000, current - 5000);
+                                const current = amountNum || 2000;
+                                const nextVal = Math.max(2000, current - 1000);
                                 handlePresetChange(idx, {
                                   amount: nextVal,
                                   price: `${Math.round(nextVal / 1000)}K`
                                 });
                               }}
                               className="h-8 px-2 bg-neutral-100 hover:bg-neutral-200 disabled:opacity-35 disabled:hover:bg-neutral-100 text-neutral-700 rounded-lg text-[10px] font-bold font-mono transition-colors shrink-0 cursor-pointer disabled:cursor-not-allowed"
-                              title="Kurangi Rp 5.000"
+                              title="Kurangi Rp 1.000"
                             >
-                              -5K
+                              -1K
                             </button>
 
                             <button
                               type="button"
                               onClick={() => {
-                                const current = amountNum || 5000;
-                                const nextVal = current + 5000;
+                                const current = amountNum || 2000;
+                                const nextVal = current + 1000;
                                 handlePresetChange(idx, {
                                   amount: nextVal,
                                   price: `${Math.round(nextVal / 1000)}K`
                                 });
                               }}
                               className="h-8 px-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded-lg text-[10px] font-bold font-mono transition-colors shrink-0 cursor-pointer"
-                              title="Tambah Rp 5.000"
+                              title="Tambah Rp 1.000"
                             >
-                              +5K
+                              +1K
                             </button>
                           </div>
 
                           {isBelowMin && (
                             <p className="text-[10px] text-rose-500 font-medium mt-1 flex items-center gap-1">
                               <AlertCircle className="w-3 h-3 shrink-0" />
-                              <span>Di bawah Rp 5.000 tidak bisa (klik luar untuk reset 5K)</span>
+                              <span>Di bawah Rp 2.000 tidak bisa (klik luar untuk reset 2K)</span>
                             </p>
                           )}
                         </div>
@@ -4006,6 +4467,23 @@ export default function BarberDashboard() {
                   </div>
                 </div>
 
+                {/* Rekap Tip per Capster (agar tip via QRIS Studio tetap terpisah per capster) */}
+                {filteredTipsByCapster.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {filteredTipsByCapster.map((capTip) => (
+                      <div
+                        key={capTip.name}
+                        className="px-3 py-1.5 rounded-xl bg-amber-50/70 border border-amber-200/80 text-xs flex items-center gap-2"
+                      >
+                        <span className="font-bold text-amber-950">{capTip.name}</span>
+                        <span className="text-[11px] text-amber-800 font-mono font-bold">
+                          {formatRupiah(capTip.total)} ({capTip.count}x)
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {filteredTipsList.length === 0 ? (
                   <div className="py-10 text-center text-neutral-400">
                     <Coffee className="w-6 h-6 mx-auto mb-2 opacity-40 text-neutral-500" />
@@ -4031,6 +4509,7 @@ export default function BarberDashboard() {
                       <thead>
                         <tr className="border-b border-neutral-200 text-neutral-500 text-[11px]">
                           <th className="py-2.5 px-3 font-semibold">Pelanggan</th>
+                          <th className="py-2.5 px-3 font-semibold">Penerima</th>
                           <th className="py-2.5 px-3 font-semibold">Nominal</th>
                           <th className="py-2.5 px-3 font-semibold">Paket</th>
                           <th className="py-2.5 px-3 font-semibold">Pesan Apresiasi</th>
@@ -4038,10 +4517,17 @@ export default function BarberDashboard() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-neutral-100">
-                        {filteredTipsList.map((tip) => (
+                        {filteredTipsList.map((tip) => {
+                          const { cleanCustomerName, capsterRecipient } = parseTipRecipient(tip);
+                          return (
                           <tr key={tip.id} className="hover:bg-neutral-50/70 transition-colors">
                             <td className="py-3 px-3 font-semibold text-neutral-900">
-                              {tip.customerName || 'Pelanggan'}
+                              {cleanCustomerName}
+                            </td>
+                            <td className="py-3 px-3">
+                              <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-200 text-[10.5px] font-semibold whitespace-nowrap">
+                                {capsterRecipient}
+                              </span>
                             </td>
                             <td className="py-3 px-3 font-bold text-emerald-700 font-mono">
                               +Rp {Number(tip.amount || 0).toLocaleString('id-ID')}
@@ -4058,7 +4544,8 @@ export default function BarberDashboard() {
                               {formatLedgerDate(tip.date)}
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -4074,7 +4561,7 @@ export default function BarberDashboard() {
           {activeTab === 'services' && (
             <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
               
-              <div className="bg-white p-6 rounded-2xl border border-neutral-200 shadow-sm flex items-center justify-between">
+              <div className="bg-white p-5 sm:p-6 rounded-2xl border border-neutral-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h2 className="font-display font-bold text-lg text-[#171717]">Daftar Layanan & Tarif</h2>
                   <p className="text-xs text-neutral-500">
@@ -4084,9 +4571,9 @@ export default function BarberDashboard() {
                 <button
                   type="button"
                   onClick={handleOpenAddService}
-                  className="px-4 py-2.5 bg-[#285844] hover:bg-[#1E4334] text-white font-semibold text-xs rounded-xl flex items-center gap-1.5 shadow-sm transition-transform active:scale-95"
+                  className="px-4 py-2.5 bg-[#285844] hover:bg-[#1E4334] text-white font-semibold text-xs rounded-xl flex items-center gap-1.5 shadow-sm transition-transform active:scale-95 whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
                 >
-                  <Plus className="w-4 h-4" />
+                  <Plus className="w-4 h-4 shrink-0" />
                   <span>Tambah Layanan</span>
                 </button>
               </div>
@@ -4703,14 +5190,16 @@ export default function BarberDashboard() {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleOpenWalkInModal}
-                    className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-[#285844] border border-emerald-200 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer active:scale-95"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Catat Walk-In</span>
-                  </button>
+                  {barber.features?.walkIn !== false && (
+                    <button
+                      type="button"
+                      onClick={handleOpenWalkInModal}
+                      className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-[#285844] border border-emerald-200 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer active:scale-95"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Catat Walk-In</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleExportCSV}
@@ -4722,14 +5211,21 @@ export default function BarberDashboard() {
                   </button>
                   <button
                     type="button"
+                    onClick={handleExportPDF}
+                    className="px-3.5 py-2 bg-white hover:bg-neutral-50 text-neutral-700 border border-neutral-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer"
+                    title="Cetak atau simpan laporan keuangan lengkap sebagai PDF"
+                  >
+                    <Printer className="w-3.5 h-3.5 text-neutral-500" />
+                    <span>Laporan PDF</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleOpenWithdrawModal}
                     className="px-4 py-2 bg-[#285844] hover:bg-[#1E4334] text-white rounded-xl text-xs font-semibold flex items-center gap-2 shadow-sm transition-all cursor-pointer"
                   >
                     <ArrowDownToLine className="w-4 h-4" />
                     <span>Tarik Saldo</span>
                   </button>
-                  <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-semibold flex items-center gap-1.5">
-                  </span>
                 </div>
               </div>
 
@@ -4977,6 +5473,74 @@ export default function BarberDashboard() {
                   </div>
                 </div>
               </div>
+
+              {/* 1B. REKAP KEPALA & OMSET PER CAPSTER (KHUSUS BARBER STUDIO DENGAN TIM) */}
+              {isBarberPlan && capsterPerformanceStats.length > 0 && (
+                <div className="bg-white p-5 sm:p-6 rounded-2xl border border-neutral-200 shadow-2xs space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-100 pb-3">
+                    <div>
+                      <h3 className="font-display font-bold text-sm text-[#171717] flex items-center gap-2">
+                        <Users className="w-4 h-4 text-[#285844]" />
+                        <span>Rekap Kepala & Omset per Capster</span>
+                      </h3>
+                      <p className="text-xs text-neutral-500 mt-0.5">
+                        Jumlah pelanggan dilayani (Online + Walk-In) dan total omset masing-masing capster pada periode{' '}
+                        <strong>{PERIOD_OPTIONS.find(p => p.id === statsFilterPeriod)?.label}</strong>.
+                      </p>
+                    </div>
+                    <span className="text-xs font-mono font-bold px-2.5 py-1 bg-[#D9E5DC]/70 text-[#285844] rounded-lg shrink-0">
+                      Total: {statsPaidBookings.length} Kepala
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {capsterPerformanceStats.map((cap, idx) => {
+                      const maxHeads = Math.max(1, ...capsterPerformanceStats.map(c => c.totalHeads));
+                      const pct = Math.round((cap.totalHeads / maxHeads) * 100);
+
+                      return (
+                        <div
+                          key={cap.id}
+                          className="p-4 rounded-xl border border-neutral-200 bg-neutral-50/40 space-y-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="w-6 h-6 rounded-full bg-[#285844] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                                {idx + 1}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-[#171717] truncate">{cap.name}</div>
+                                {cap.specialty && (
+                                  <div className="text-[10px] text-neutral-400 truncate">{cap.specialty}</div>
+                                )}
+                              </div>
+                            </div>
+                            <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-900 text-xs font-extrabold whitespace-nowrap">
+                              {cap.totalHeads} Kepala
+                            </span>
+                          </div>
+
+                          <div className="w-full h-1.5 bg-neutral-200 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-[#285844] rounded-full transition-all"
+                              style={{ width: `${cap.totalHeads === 0 ? 0 : Math.max(6, pct)}%` }}
+                            />
+                          </div>
+
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-neutral-500">
+                              {cap.onlineHeads} Online • {cap.walkInHeads} Walk-In
+                            </span>
+                            <span className="font-mono font-bold text-[#171717]">
+                              {formatRupiah(cap.revenue)}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* 2. REKENING PENCAIRAN DEFAULT CARD */}
               <div className="bg-white p-5 sm:p-6 rounded-2xl border border-neutral-200 shadow-2xs space-y-4">
@@ -5381,7 +5945,7 @@ export default function BarberDashboard() {
                   <div className="flex gap-2">
                     <button
                       type="button"
-                      onClick={() => window.print()}
+                      onClick={handlePrintQrPlacard}
                       className="flex-1 py-2.5 px-3 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 font-semibold text-xs rounded-xl border border-neutral-300 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <Printer className="w-3.5 h-3.5" />
@@ -5937,6 +6501,8 @@ export default function BarberDashboard() {
                     specialty: newTeamSpecialty.trim() || 'Capster Professional',
                     schedule: newTeamSchedule.trim() || 'Setiap Hari',
                     photo: newTeamPhoto.trim() || '',
+                    qrisString: newTeamQrisString || '',
+                    qrisMerchant: newTeamQrisMerchant || '',
                     status: 'AVAILABLE'
                   });
                   setIsAddTeamOpen(false);
@@ -6025,9 +6591,7 @@ export default function BarberDashboard() {
                           ✓ Terkompresi: {teamPhotoStats.originalFormatted} → {teamPhotoStats.compressedFormatted} (-{teamPhotoStats.savedPercent}%)
                         </p>
                       ) : (
-                        <p className="text-[10px] text-neutral-400 mt-1">
-                          Otomatis dikompres 1:1 persegi (max 500px)
-                        </p>
+                        <p className="text-[10px] text-neutral-400 mt-1">Format JPG/PNG/WebP. Otomatis diringankan.</p>
                       )}
                     </div>
                   </div>
@@ -6042,6 +6606,46 @@ export default function BarberDashboard() {
                     placeholder="Atau tempel link URL foto..."
                     className="w-full text-xs font-mono p-2.5 mt-2 bg-neutral-50 border border-neutral-200 rounded-xl outline-none focus:border-[#285844]"
                   />
+                </div>
+
+                {/* Upload Foto QRIS Pribadi Capster (Opsional untuk Tip Langsung) */}
+                <div>
+                  <label className="text-xs font-semibold text-neutral-700 block mb-1">
+                    QRIS Pribadi Capster (Opsional — untuk Tip Langsung)
+                  </label>
+                  <input
+                    type="file"
+                    ref={teamQrisInputRef}
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) void handleDecodeNewTeamQris(file);
+                      e.target.value = '';
+                    }}
+                  />
+                  <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-xl flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      {newTeamQrisString ? (
+                        <div className="text-xs text-emerald-800 font-bold flex items-center gap-1.5">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                          <span className="truncate">QRIS Terbaca{newTeamQrisMerchant ? `: ${newTeamQrisMerchant}` : ''}</span>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-neutral-500">
+                          Upload foto QRIS e-wallet/bank capster agar tip masuk langsung ke dompetnya.
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isDecodingTeamQris}
+                      onClick={() => teamQrisInputRef.current?.click()}
+                      className="px-3 py-1.5 bg-white border border-neutral-300 hover:border-[#285844] text-xs font-semibold rounded-lg text-neutral-700 cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      {isDecodingTeamQris ? 'Membaca...' : newTeamQrisString ? 'Ganti QRIS' : 'Upload QRIS'}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="pt-2 flex justify-end gap-2">

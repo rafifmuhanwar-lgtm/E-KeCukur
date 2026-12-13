@@ -520,12 +520,93 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
         const raw = localStorage.getItem('ecukur_active_ticket');
         if (raw) {
           const parsed = JSON.parse(raw);
+          const isExpired = parsed?.savedAt && (Date.now() - Number(parsed.savedAt) > 24 * 60 * 60 * 1000);
+          if (isExpired) {
+            localStorage.removeItem('ecukur_active_ticket');
+            return null;
+          }
           if (parsed?.id) return parsed;
         }
       }
     } catch { }
     return null;
   });
+
+  // Auto-hilangkan tiket aktif jika sudah > 24 jam atau statusnya sudah Selesai / Batal di database
+  useEffect(() => {
+    if (!activeTicket?.id || isPreview) return;
+
+    const clearStoredTicket = () => {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem('ecukur_active_ticket');
+        }
+      } catch { }
+      setActiveTicket(null);
+    };
+
+    if (activeTicket.savedAt && (Date.now() - Number(activeTicket.savedAt) > 24 * 60 * 60 * 1000)) {
+      clearStoredTicket();
+      return;
+    }
+
+    if (!isSupabaseConfigured) return;
+
+    let isMounted = true;
+    const syncActiveTicketStatus = async () => {
+      try {
+        const { booking: data } = await fetchBookingTracking(
+          activeTicket.id,
+          activeTicket.ticketToken
+        );
+        if (!isMounted) return;
+        const normalizedStatus = String(data?.status || '').trim().toUpperCase();
+        if (
+          !data ||
+          ['COMPLETED', 'SELESAI', 'CANCELLED', 'BATAL', 'EXPIRED'].includes(normalizedStatus)
+        ) {
+          clearStoredTicket();
+          return;
+        }
+
+        const uiStatusMap = {
+          PENDING_PAYMENT: 'Menunggu',
+          PENDING_CONFIRMATION: 'Menunggu',
+          CONFIRMED: 'Terkonfirmasi',
+          WAITING: 'Menunggu',
+          ARRIVED: 'Tiba di Lokasi',
+          IN_SERVICE: 'Sedang Dilayani'
+        };
+        const nextUiStatus = uiStatusMap[normalizedStatus] || data.status;
+        if (nextUiStatus && nextUiStatus !== activeTicket.status) {
+          const updatedTicket = { ...activeTicket, status: nextUiStatus };
+          try {
+            if (typeof localStorage !== 'undefined') {
+              localStorage.setItem('ecukur_active_ticket', JSON.stringify(updatedTicket));
+            }
+          } catch { }
+          setActiveTicket(updatedTicket);
+        }
+      } catch {
+        // biarkan tiket tetap tampil jika gagal cek jaringan sementara
+      }
+    };
+
+    syncActiveTicketStatus();
+    const pollTimer = setInterval(syncActiveTicketStatus, 8000);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') syncActiveTicketStatus();
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    return () => {
+      isMounted = false;
+      clearInterval(pollTimer);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [activeTicket, isPreview]);
 
 
   const teamMembers = liveTeamMembers;
@@ -768,7 +849,8 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
               customerAddress: bookingQrisData.customerAddress || '',
               customerLat: bookingQrisData.customerLat ?? null,
               customerLng: bookingQrisData.customerLng ?? null,
-              paymentMethod: 'QRIS (Lunas Otomatis)'
+              paymentMethod: 'QRIS (Lunas Otomatis)',
+              savedAt: Date.now()
             };
             setBookingSuccessData(successPayload);
             setActiveTicket(successPayload);
@@ -807,13 +889,34 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
   const [tipQrisLoading, setTipQrisLoading] = useState(false);
   const [tipQrisError, setTipQrisError] = useState('');
   const [copiedTipAmount, setCopiedTipAmount] = useState(false);
+  const [selectedTipCapsterId, setSelectedTipCapsterId] = useState('');
+  const [customTipInput, setCustomTipInput] = useState('');
+
+  const selectedTipCapster = useMemo(
+    () => teamMembers.find((m) => String(m.id) === String(selectedTipCapsterId)) || null,
+    [teamMembers, selectedTipCapsterId]
+  );
 
   const barberId = barber?.id;
   const tippingQrisImage = barber?.tippingConfig?.qrisImage || null;
 
-  // Auto-generate QRIS tagihan dengan kode unik saat modal tip dibuka
+  const directCapsterTipData = useMemo(() => {
+    if (!isTippingOpen || tipPaid || !selectedTipCapster?.qrisString) return null;
+    const cleanAmt = Math.max(2000, Math.round(Number(tipAmount) || 0));
+    return {
+      isDirectCapster: true,
+      capsterName: selectedTipCapster.name,
+      merchantName: selectedTipCapster.qrisMerchant || '',
+      totalAmount: cleanAmt,
+      qrisImageUrl: getDynamicQrisImageUrl(cleanAmt, selectedTipCapster.qrisString)
+    };
+  }, [isTippingOpen, tipPaid, selectedTipCapster, tipAmount]);
+
+  const effectiveTipQrisData = directCapsterTipData || tipQrisData;
+
+  // Auto-generate QRIS tagihan platform jika capster belum memasang QRIS pribadi
   useEffect(() => {
-    if (!isTippingOpen || tipPaid || !barberId) return undefined;
+    if (!isTippingOpen || tipPaid || !barberId || directCapsterTipData) return undefined;
     let isCancelled = false;
     let pollInterval = null;
 
@@ -825,11 +928,16 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
       setTipQrisError('');
 
       try {
+        const baseName = (tipperNameRef.current || '').trim() || 'Pelanggan';
+        const taggedCustomerName = selectedTipCapster?.name
+          ? `${baseName} [Untuk: ${selectedTipCapster.name}]`
+          : baseName;
+
         const res = await createQrisPayment({
           type: 'TIP',
           amount: tipAmount,
           barberId,
-          customerName: tipperNameRef.current || 'Pelanggan',
+          customerName: taggedCustomerName,
           qrisImageUrl: tippingQrisImage
         });
 
@@ -862,7 +970,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
       isCancelled = true;
       if (pollInterval) clearInterval(pollInterval);
     };
-  }, [isTippingOpen, tipAmount, tipPaid, barberId, tippingQrisImage]);
+  }, [isTippingOpen, tipAmount, tipPaid, barberId, tippingQrisImage, directCapsterTipData]);
 
   // Share link copy
   const handleShare = () => {
@@ -1783,7 +1891,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
               const navTabs = [
                 { id: 'services', label: 'Layanan', icon: Scissors, show: features.services !== false },
                 { id: 'lookbook', label: 'Feed', icon: Sparkles, show: features.lookbook !== false },
-                { id: 'tipping', label: 'Tip Kopi', icon: Coffee, show: features.tipping !== false },
+                { id: 'tipping', label: 'Tip', icon: Coffee, show: features.tipping !== false },
                 { id: 'info', label: 'Lokasi', icon: MapPin, show: features.location !== false },
                 { id: 'team', label: 'Capster', icon: Users, show: features.team === true },
               ].filter(t => t.show);
@@ -2332,14 +2440,35 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                     {barber.tippingConfig?.message || `Puas dengan hasil potongan ${barber.name}? Beri sedikit apresiasi agar makin semangat!`}
                   </p>
 
-                  <div className={`grid grid-cols-3 ${isPreview ? 'gap-1.5 mb-2.5' : 'gap-2 mb-4'}`}>
+                  {/* Pilih Capster Penerima Tip (Khusus Barber Studio) */}
+                  {teamBookingEnabled && (
+                    <div className={`${isPreview ? 'mb-2.5' : 'mb-4'} text-left`}>
+                      <label className={`block text-[10px] font-bold uppercase tracking-wider mb-1 ${theme.textSecondary}`}>
+                        Tip untuk Capster:
+                      </label>
+                      <select
+                        value={selectedTipCapsterId}
+                        onChange={(e) => setSelectedTipCapsterId(e.target.value)}
+                        className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold outline-none ${theme.serviceCardBg} ${theme.cardBorder} ${theme.textPrimary}`}
+                      >
+                        <option value="">{barber.name} (Semua Tim / Studio)</option>
+                        {teamMembers.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name}{m.qrisString ? ' (QRIS Pribadi)' : ' (QRIS Studio)'}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  <div className={`grid grid-cols-3 ${isPreview ? 'gap-1.5 mb-2.5' : 'gap-2 mb-3'}`}>
                     {(barber.tippingConfig?.presets || [
-                      { amount: 5000, label: 'Kopi Tubruk', price: '5K', active: true, emoji: '☕' },
-                      { amount: 10000, label: 'Es Kopi Susu', price: '10K', active: true, emoji: '🥤' },
-                      { amount: 20000, label: 'Roti & Kopi', price: '20K', active: true, emoji: '🥐' },
-                      { amount: 35000, label: 'Paket Siang', price: '35K', active: true, emoji: '🍱' },
-                      { amount: 50000, label: 'Traktir Sultan', price: '50K', active: true, emoji: '👑' },
-                      { amount: 100000, label: 'Super Fan', price: '100K', active: false, emoji: '🔥' },
+                      { amount: 5000, label: 'Kopi Tubruk', price: '5K', active: true },
+                      { amount: 10000, label: 'Es Kopi Susu', price: '10K', active: true },
+                      { amount: 20000, label: 'Roti & Kopi', price: '20K', active: true },
+                      { amount: 35000, label: 'Paket Siang', price: '35K', active: true },
+                      { amount: 50000, label: 'Traktir Sultan', price: '50K', active: true },
+                      { amount: 100000, label: 'Super Fan', price: '100K', active: false },
                     ])
                       .filter(p => p.active !== false)
                       .map((preset) => (
@@ -2356,7 +2485,9 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                             : `${theme.serviceCardBg} ${theme.cardBorder} hover:opacity-80`
                             }`}
                         >
-                          <span className="text-sm block mb-0.5">{preset.emoji || '☕'}</span>
+                          <div className="flex justify-center mb-1">
+                            <Coffee className={`w-4 h-4 ${tipAmount === preset.amount ? '' : 'text-amber-500'}`} />
+                          </div>
                           <p className={`font-display font-bold ${isPreview ? 'text-xs' : 'text-base'} ${tipAmount === preset.amount ? '' : 'text-amber-600'}`}>
                             {preset.price || `${Math.round((preset.amount || 0) / 1000)}K`}
                           </p>
@@ -2365,9 +2496,41 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                       ))}
                   </div>
 
+                  {/* Nominal Custom (misal Rp 2.000) */}
+                  {!isPreview && (
+                    <div className="mb-3 flex items-center gap-2">
+                      <div className={`flex-1 flex items-center px-3 py-2 rounded-xl border ${theme.serviceCardBg} ${theme.cardBorder}`}>
+                        <span className={`text-xs font-mono mr-1.5 ${theme.textSecondary}`}>Rp</span>
+                        <input
+                          type="number"
+                          min={2000}
+                          step={500}
+                          value={customTipInput}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCustomTipInput(val);
+                            const num = Number(val);
+                            if (num >= 2000) {
+                              setTipAmount(num);
+                              setSelectedCoffeeLabel('Nominal Custom');
+                            }
+                          }}
+                          placeholder="Nominal bebas (min. 2.000)"
+                          className={`w-full bg-transparent text-xs font-mono font-bold outline-none ${theme.textPrimary}`}
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   <button
                     type="button"
-                    onClick={() => setIsTippingOpen(true)}
+                    onClick={() => {
+                      if (customTipInput && Number(customTipInput) >= 2000) {
+                        setTipAmount(Number(customTipInput));
+                        setSelectedCoffeeLabel('Nominal Custom');
+                      }
+                      setIsTippingOpen(true);
+                    }}
                     className={`w-full ${isPreview ? 'py-2 text-[11px] rounded-lg' : 'py-3.5 text-xs rounded-xl'} ${theme.accentText} font-bold shadow-sm transition-transform active:scale-98 flex items-center justify-center gap-1.5 cursor-pointer ${theme.accentBg}`}
                   >
                     <Coffee className="w-3.5 h-3.5" />
@@ -2475,21 +2638,21 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
               initial={{ y: '100%', opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
               exit={{ y: '100%', opacity: 0 }}
-              className={`relative z-10 w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 ${isPreview ? 'max-h-[480px]' : 'max-h-[90vh]'} overflow-y-auto border border-neutral-200 shadow-2xl`}
+              className={`relative z-10 w-full max-w-md ${theme.cardBg} ${theme.textPrimary} rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 ${isPreview ? 'max-h-[480px]' : 'max-h-[90vh]'} overflow-y-auto border ${theme.cardBorder} shadow-2xl`}
             >
-              <div className="flex items-center justify-between pb-3 border-b border-neutral-100 mb-4">
+              <div className={`flex items-center justify-between pb-3 border-b ${theme.cardBorder} mb-4`}>
                 <div>
-                  <h3 className="font-display font-extrabold text-base text-[#171717]">
+                  <h3 className={`font-display font-extrabold text-base ${theme.textPrimary}`}>
                     {bookingStep === 'success' ? 'Tiket Reservasi Berhasil' : bookingStep === 'qris' ? 'Pembayaran QRIS Dinamis' : 'Pilih Jadwal & Jam Cukur'}
                   </h3>
-                  <p className="text-xs text-neutral-500">
+                  <p className={`text-xs ${theme.textSecondary}`}>
                     {bookingStep === 'success' ? 'Tunjukkan tiket ini saat tiba di lokasi' : bookingStep === 'qris' ? 'Nominal otomatis terisi saat di-scan' : `Dengan ${barber.name}`}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => void handleCloseBookingModal()}
-                  className="p-1.5 rounded-full hover:bg-neutral-100 text-neutral-500 cursor-pointer"
+                  className={`p-1.5 rounded-full ${theme.isDark ? 'hover:bg-white/10' : 'hover:bg-neutral-100'} ${theme.textSecondary} cursor-pointer`}
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -2651,7 +2814,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
 
                   {/* Select service dropdown / pill */}
                   <div>
-                    <label className="text-xs font-semibold text-neutral-700 block mb-1.5">Layanan Dipilih:{isServiceLocked && <span className="ml-1 text-[10px] text-emerald-700 font-bold">(Terkunci)</span>}</label>
+                    <label className={`text-xs font-semibold ${theme.textSecondary} block mb-1.5`}>Layanan Dipilih:{isServiceLocked && <span className={`ml-1 text-[10px] ${theme.servicePrice} font-bold`}>(Terkunci)</span>}</label>
                     <select
                       value={selectedService?.id || activeServices[0].id}
                       onChange={(e) => {
@@ -2663,7 +2826,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                         setBookingModeChoice(nextMode === 'home_service' ? 'home_service' : 'studio');
                       }}
                       disabled={isServiceLocked}
-                      className={`w-full text-xs font-semibold p-3 border rounded-xl outline-none text-[#171717] ${isServiceLocked ? 'bg-neutral-100 border-neutral-200 cursor-not-allowed opacity-70' : 'bg-neutral-50 border-neutral-300 cursor-pointer focus:border-[#285844]'}`}
+                      className={`w-full text-xs font-semibold p-3 border rounded-xl outline-none ${theme.serviceCardBg} ${theme.cardBorder} ${theme.textPrimary} ${isServiceLocked ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'}`}
                     >
                       {activeServices.map((srv) => {
                         const modeInfo = SERVICE_MODES.find((m) => m.id === normalizeServiceMode(srv.serviceMode));
@@ -2678,15 +2841,16 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
 
                   {/* Mode Pengerjaan (Locked ke Studio / Locked ke Home Service / Hybrid 2 Pilihan) */}
                   <div>
-                    <label className="text-xs font-semibold text-neutral-700 block mb-1.5">
+                    <label className={`text-xs font-semibold ${theme.textSecondary} block mb-1.5`}>
                       Lokasi Pengerjaan Cukur:
                     </label>
                     {effectiveServiceMode === 'studio' ? (
-                      <div className="p-2.5 rounded-xl bg-neutral-100 border border-neutral-200 text-xs text-neutral-700 flex items-center justify-between gap-2">
+                      <div className={`p-2.5 rounded-xl ${theme.serviceCardBg} border ${theme.cardBorder} text-xs ${theme.textPrimary} flex items-center justify-between gap-2`}>
                         <span className="font-semibold flex items-center gap-1.5">
-                          <span>✂️ Datang ke Tempat Barber / Studio</span>
+                          <Scissors className="w-3.5 h-3.5 shrink-0" />
+                          <span>Datang ke Tempat Barber / Studio</span>
                         </span>
-                        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-neutral-500 bg-white px-2 py-0.5 rounded-full border border-neutral-200 shrink-0">
+                        <span className={`inline-flex items-center gap-1 text-[10px] font-bold ${theme.textSecondary} ${theme.cardBg} px-2 py-0.5 rounded-full border ${theme.cardBorder} shrink-0`}>
                           <Lock className="w-2.5 h-2.5" />
                           <span>Terkunci</span>
                         </span>
@@ -2827,7 +2991,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
 
                   {teamBookingEnabled && (
                     <div>
-                      <label className="text-xs font-semibold text-neutral-700 block mb-1.5">Pilih Capster:{isCapsterLocked && <span className="ml-1 text-[10px] text-emerald-700 font-bold">(Terkunci)</span>}</label>
+                      <label className={`text-xs font-semibold ${theme.textSecondary} block mb-1.5`}>Pilih Capster:{isCapsterLocked && <span className={`ml-1 text-[10px] ${theme.servicePrice} font-bold`}>(Terkunci)</span>}</label>
                       <select
                         value={selectedCapsterId}
                         onChange={(e) => {
@@ -2835,7 +2999,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                           setSelectedCapsterId(e.target.value);
                         }}
                         disabled={isCapsterLocked}
-                        className={`w-full text-xs font-semibold p-3 border rounded-xl outline-none text-[#171717] ${isCapsterLocked ? 'bg-neutral-100 border-neutral-200 cursor-not-allowed opacity-70' : 'bg-neutral-50 border-neutral-300 cursor-pointer focus:border-[#285844]'}`}
+                        className={`w-full text-xs font-semibold p-3 border rounded-xl outline-none ${theme.serviceCardBg} ${theme.cardBorder} ${theme.textPrimary} ${isCapsterLocked ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'}`}
                       >
                         <option value="">Pilih capster yang sedang free</option>
                         {teamMembers.map((member) => {
@@ -2854,33 +3018,33 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                   {/* Pick Date */}
                   <div>
                     <div className="flex items-center justify-between mb-2">
-                      <label className="text-xs font-semibold text-neutral-700">Pilih Tanggal:</label>
-                      <span className="text-[10px] text-neutral-500 font-medium">{formatDateKey(selectedDate, { weekday: 'long', day: 'numeric', month: 'long' })}</span>
+                      <label className={`text-xs font-semibold ${theme.textSecondary}`}>Pilih Tanggal:</label>
+                      <span className={`text-[10px] ${theme.textSecondary} font-medium`}>{formatDateKey(selectedDate, { weekday: 'long', day: 'numeric', month: 'long' })}</span>
                     </div>
-                    <div className="rounded-xl border border-neutral-200 bg-white p-2.5">
+                    <div className={`rounded-xl border ${theme.cardBorder} ${theme.serviceCardBg} p-2.5`}>
                       <div className="flex items-center justify-between mb-2">
                         <button
                           type="button"
                           onClick={() => setCalendarMonth((month) => shiftMonth(month, -1))}
                           disabled={calendarMonth <= todayIso.slice(0, 7)}
                           aria-label="Bulan sebelumnya"
-                          className="p-1.5 rounded-lg text-neutral-500 hover:bg-neutral-100 disabled:opacity-30 disabled:cursor-not-allowed"
+                          className={`p-1.5 rounded-lg ${theme.textSecondary} ${theme.isDark ? 'hover:bg-white/10' : 'hover:bg-neutral-100'} disabled:opacity-30 disabled:cursor-not-allowed`}
                         >
                           <ChevronLeft className="w-4 h-4" />
                         </button>
-                        <span className="text-xs font-bold capitalize text-neutral-800">{calendarMonthLabel}</span>
+                        <span className={`text-xs font-bold capitalize ${theme.textPrimary}`}>{calendarMonthLabel}</span>
                         <button
                           type="button"
                           onClick={() => setCalendarMonth((month) => shiftMonth(month, 1))}
                           aria-label="Bulan berikutnya"
-                          className="p-1.5 rounded-lg text-neutral-500 hover:bg-neutral-100"
+                          className={`p-1.5 rounded-lg ${theme.textSecondary} ${theme.isDark ? 'hover:bg-white/10' : 'hover:bg-neutral-100'}`}
                         >
                           <ChevronRight className="w-4 h-4" />
                         </button>
                       </div>
                       <div className="grid grid-cols-7 mb-1">
                         {['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'].map((day) => (
-                          <span key={day} className="py-1 text-center text-[9px] font-semibold text-neutral-400">{day}</span>
+                          <span key={day} className={`py-1 text-center text-[9px] font-semibold ${theme.textSecondary}`}>{day}</span>
                         ))}
                       </div>
                       <div className="grid grid-cols-7 gap-y-1">
@@ -2893,11 +3057,11 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                               onClick={() => setSelectedDate(dateKey)}
                               disabled={isPast}
                               aria-pressed={selectedDate === dateKey}
-                              className={`mx-auto h-8 w-8 rounded-full text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:text-neutral-300 ${selectedDate === dateKey
-                                ? 'bg-[#285844] text-white'
+                              className={`mx-auto h-8 w-8 rounded-full text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-30 ${selectedDate === dateKey
+                                ? `${theme.tabActiveBg} shadow-xs`
                                 : dateKey === todayIso
-                                  ? 'border border-[#285844] text-[#285844]'
-                                  : 'text-neutral-700 hover:bg-neutral-100'
+                                  ? `border border-current ${theme.servicePrice}`
+                                  : `${theme.textPrimary} ${theme.isDark ? 'hover:bg-white/10' : 'hover:bg-neutral-100'}`
                                 }`}
                             >
                               {Number(dateKey.slice(-2))}
@@ -2913,15 +3077,15 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                   {/* Pick Time */}
                   <div>
                     <div className="flex justify-between items-center mb-2">
-                      <label className="text-xs font-semibold text-neutral-700">Pilih Jam Kedatangan:</label>
-                      <span className="text-[10px] font-mono text-neutral-500">
+                      <label className={`text-xs font-semibold ${theme.textSecondary}`}>Pilih Jam Kedatangan:</label>
+                      <span className={`text-[10px] font-mono ${theme.textSecondary}`}>
                         {teamBookingEnabled && !selectedCapster
                           ? 'Pilih capster'
                           : availabilityReady && availabilityDate === selectedDate ? 'WIB' : 'Memuat...'}
                       </span>
                     </div>
                     {availabilityError && (
-                      <p role="alert" className="mb-2 text-[10px] text-red-700">{availabilityError}</p>
+                      <p role="alert" className="mb-2 text-[10px] text-red-500">{availabilityError}</p>
                     )}
                     <div className="grid grid-cols-4 gap-2">
                       {timeSlots.map((slot) => {
@@ -2935,10 +3099,10 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                             disabled={!available}
                             title={isBreak ? 'Waktu Istirahat Studio' : !available ? 'Slot tidak tersedia' : `Pilih jam ${slot} WIB`}
                             className={`py-2 px-1 rounded-xl border text-center text-xs font-mono font-semibold transition-all relative ${!available
-                              ? 'border-neutral-200 bg-neutral-100 text-neutral-400 cursor-not-allowed line-through opacity-70'
+                              ? `${theme.cardBorder} ${theme.serviceCardBg} ${theme.textSecondary} cursor-not-allowed line-through opacity-40`
                               : selectedTime === slot
-                                ? 'border-[#285844] bg-[#285844] text-white shadow-xs'
-                                : 'border-neutral-200 bg-white hover:border-neutral-300 text-neutral-700'
+                                ? `${theme.tabActiveBg} border-transparent shadow-xs`
+                                : `${theme.cardBorder} ${theme.serviceCardBg} ${theme.textPrimary} hover:opacity-85`
                               }`}
                           >
                             <span>{slot}</span>
@@ -2950,7 +3114,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
 
                     {/* Estimasi Durasi Pengerjaan & Selesai */}
                     {selectedTime && isSlotAvailable(selectedTime) && (
-                      <div className="mt-2.5 p-2.5 bg-[#D9E5DC]/30 border border-[#285844]/20 rounded-xl flex items-center justify-between text-xs text-[#285844]">
+                      <div className={`mt-2.5 p-2.5 ${theme.serviceCardBg} border ${theme.cardBorder} rounded-xl flex items-center justify-between text-xs ${theme.servicePrice}`}>
                         <div className="flex items-center gap-1.5 font-semibold">
                           <Clock className="w-3.5 h-3.5" />
                           <span>Estimasi Pengerjaan:</span>
@@ -2961,15 +3125,15 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                       </div>
                     )}
 
-                    <p className="text-[10px] text-neutral-400 mt-1.5 leading-relaxed">
-                      * Jam yang dicoret telah terlewat, masuk jam istirahat (☕), ada antrean lain, atau melebihi jam tutup ({operatingHours?.close || '21:00'} WIB).
+                    <p className={`text-[10px] ${theme.textSecondary} mt-1.5 leading-relaxed`}>
+                      * Jam yang dicoret telah terlewat, masuk jam istirahat, ada antrean lain, atau melebihi jam tutup ({operatingHours?.close || '21:00'} WIB).
                     </p>
                   </div>
 
                   {/* Contact Info (Clean, No WhatsApp) */}
                   <div className="space-y-2.5 pt-2">
                     <div>
-                      <label className="text-xs font-semibold text-neutral-700 block mb-1">Nama Lengkap Pemesan *</label>
+                      <label className={`text-xs font-semibold ${theme.textSecondary} block mb-1`}>Nama Lengkap Pemesan *</label>
                       <input
                         type="text"
                         required
@@ -2982,35 +3146,19 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                           }
                         }}
                         placeholder="Contoh: Budi Santoso"
-                        className="w-full text-xs p-3 bg-neutral-50 border border-neutral-300 rounded-xl outline-none focus:border-[#285844]"
+                        className={`w-full text-xs p-3 ${theme.serviceCardBg} border ${theme.cardBorder} ${theme.textPrimary} rounded-xl outline-none`}
                       />
                     </div>
                     <div>
-                      <label className="text-xs font-semibold text-neutral-700 block mb-1">Catatan Khusus (Opsional)</label>
+                      <label className={`text-xs font-semibold ${theme.textSecondary} block mb-1`}>Catatan Khusus (Opsional)</label>
                       <input
                         type="text"
                         value={noteStyle}
                         onChange={(e) => setNoteStyle(e.target.value)}
                         placeholder="e.g. Model Taper Fade samping rapi"
-                        className="w-full text-xs p-3 bg-neutral-50 border border-neutral-300 rounded-xl outline-none focus:border-[#285844]"
+                        className={`w-full text-xs p-3 ${theme.serviceCardBg} border ${theme.cardBorder} ${theme.textPrimary} rounded-xl outline-none`}
                       />
                     </div>
-                  </div>
-
-                  {/* Pembayaran 100% Cashless */}
-                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between gap-3">
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                        <span className="text-xs font-bold text-emerald-950">100% Cashless via QRIS</span>
-                      </div>
-                      <p className="text-[10px] text-emerald-800 leading-tight">
-                        BCA, Mandiri, GoPay, DANA, OVO, ShopeePay (Nominal terkunci otomatis)
-                      </p>
-                    </div>
-                    <span className="text-[10px] font-bold text-[#285844] bg-white px-2 py-1 rounded-lg border border-emerald-200 shrink-0">
-                      Auto-Verify
-                    </span>
                   </div>
 
                   <button
@@ -3025,7 +3173,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                         shippingCalc.missingCustomerCoords
                       ))
                     }
-                    className="w-full py-3.5 bg-[#285844] hover:bg-[#1E4334] text-white font-semibold text-xs rounded-xl shadow-sm transition-transform active:scale-95 disabled:opacity-50 cursor-pointer"
+                    className={`w-full py-3.5 ${theme.accentBg} ${theme.accentText} font-semibold text-xs rounded-xl shadow-sm transition-transform active:scale-95 disabled:opacity-50 cursor-pointer`}
                   >
                     {isSubmitting
                       ? 'Memproses Reservasi...'
@@ -3048,11 +3196,11 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className={`bg-white rounded-3xl p-5 sm:p-6 ${isPreview ? 'max-h-[460px]' : 'max-h-[90vh]'} overflow-y-auto max-w-sm w-full border border-neutral-200 shadow-2xl text-center relative`}
+              className={`${theme.cardBg} ${theme.textPrimary} rounded-3xl p-5 sm:p-6 ${isPreview ? 'max-h-[460px]' : 'max-h-[90vh]'} overflow-y-auto max-w-sm w-full border ${theme.cardBorder} shadow-2xl text-center relative`}
             >
               <button
                 onClick={() => { setIsTippingOpen(false); setTipPaid(false); }}
-                className="absolute top-4 right-4 p-1.5 text-neutral-400 hover:text-black rounded-full cursor-pointer z-10"
+                className={`absolute top-4 right-4 p-1.5 ${theme.textSecondary} rounded-full cursor-pointer z-10`}
               >
                 <X className="w-5 h-5" />
               </button>
@@ -3062,13 +3210,15 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                   <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
                     <Check className="w-8 h-8" />
                   </div>
-                  <h4 className="font-display font-extrabold text-xl text-[#171717]">Terima Kasih Banyak!</h4>
-                  <p className="text-xs text-neutral-600 leading-relaxed px-2">
-                    {barber.tippingConfig?.thankYouMessage || `Tip kopi sebesar ${formatRupiah(tipAmount)} telah diteruskan ke ${barber.name}.`}
+                  <h4 className={`font-display font-extrabold text-xl ${theme.textPrimary}`}>Terima Kasih Banyak!</h4>
+                  <p className={`text-xs ${theme.textSecondary} leading-relaxed px-2`}>
+                    {selectedTipCapster
+                      ? `Apresiasi sebesar ${formatRupiah(tipAmount)} untuk ${selectedTipCapster.name} telah tercatat. Terima kasih!`
+                      : (barber.tippingConfig?.thankYouMessage || `Apresiasi sebesar ${formatRupiah(tipAmount)} telah diteruskan ke ${barber.name}.`)}
                   </p>
                   <button
                     onClick={() => { setIsTippingOpen(false); setTipPaid(false); }}
-                    className="mt-4 px-6 py-2.5 bg-[#285844] text-white text-xs font-semibold rounded-xl cursor-pointer"
+                    className={`mt-4 px-6 py-2.5 ${theme.accentBg} ${theme.accentText} text-xs font-semibold rounded-xl cursor-pointer`}
                   >
                     Tutup
                   </button>
@@ -3076,67 +3226,89 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
               ) : (
                 <div className="space-y-3.5 text-left">
                   <div className="text-center">
-                    <h4 className="font-display font-bold text-sm sm:text-base text-[#171717]">
-                      {barber.tippingConfig?.title || `Traktir Kopi ${barber.name}`}
+                    <h4 className={`font-display font-bold text-sm sm:text-base ${theme.textPrimary}`}>
+                      {selectedTipCapster
+                        ? `Kirim Tip ke ${selectedTipCapster.name}`
+                        : (barber.tippingConfig?.title || `Traktir Kopi ${barber.name}`)}
                     </h4>
-                    <p className="text-xs text-neutral-500 mt-0.5">
-                      {selectedCoffeeLabel} • <span className="font-semibold text-neutral-900">{formatRupiah(tipAmount)}</span>
+                    <p className={`text-xs ${theme.textSecondary} mt-0.5`}>
+                      {selectedCoffeeLabel} • <span className={`font-semibold ${theme.textPrimary}`}>{formatRupiah(tipAmount)}</span>
                     </p>
                   </div>
 
-                  {/* QRIS Box dengan Kode Unik & Verifikasi Realtime */}
-                  {tipQrisLoading ? (
-                    <p className="rounded-xl bg-neutral-50 p-4 text-center text-xs text-neutral-500" aria-live="polite">
+                  {/* QRIS Box: Langsung ke Dompet Capster atau via QRIS Platform */}
+                  {!directCapsterTipData && tipQrisLoading ? (
+                    <p className={`rounded-xl ${theme.serviceCardBg} p-4 text-center text-xs ${theme.textSecondary}`} aria-live="polite">
                       Menyiapkan tagihan QRIS...
                     </p>
-                  ) : tipQrisError ? (
+                  ) : !directCapsterTipData && tipQrisError ? (
                     <p className="rounded-xl border border-red-200 bg-red-50 p-4 text-center text-xs text-red-700" role="alert">
                       {tipQrisError}
                     </p>
-                  ) : tipQrisData ? (
-                    <div className="p-3.5 bg-neutral-50 rounded-2xl border border-neutral-200 text-center space-y-2.5">
+                  ) : effectiveTipQrisData ? (
+                    <div className={`p-3.5 ${theme.serviceCardBg} rounded-2xl border ${theme.cardBorder} text-center space-y-2.5`}>
+                      {effectiveTipQrisData.isDirectCapster && (
+                        <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 text-[10px] font-bold">
+                          <Sparkles className="w-3 h-3" />
+                          <span>Langsung ke QRIS {effectiveTipQrisData.capsterName}{effectiveTipQrisData.merchantName ? ` (${effectiveTipQrisData.merchantName})` : ''}</span>
+                        </div>
+                      )}
+
                       <div className="w-36 h-36 mx-auto rounded-xl bg-white p-2 border border-neutral-200 flex items-center justify-center overflow-hidden shadow-2xs">
                         <img
-                          src={tipQrisData.qrisImageUrl || getDynamicQrisImageUrl(tipQrisData.totalAmount)}
+                          src={effectiveTipQrisData.qrisImageUrl || getDynamicQrisImageUrl(effectiveTipQrisData.totalAmount)}
                           alt="QRIS"
                           className="w-full h-full object-contain"
                         />
                       </div>
 
-                      {/* Banner Nominal + Kode Unik */}
-                      <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-2 text-center">
-                        <span className="text-[10px] font-semibold text-amber-800 block">
-                          Transfer TEPAT termasuk 3 digit kode unik:
+                      {/* Banner Nominal */}
+                      <div className={`${theme.cardBg} border ${theme.cardBorder} rounded-xl p-2 text-center`}>
+                        <span className={`text-[10px] font-semibold ${theme.textSecondary} block`}>
+                          {effectiveTipQrisData.isDirectCapster
+                            ? 'Nominal otomatis terkunci saat QRIS di-scan:'
+                            : 'Transfer TEPAT termasuk 3 digit kode unik:'}
                         </span>
                         <div className="flex items-center justify-center gap-2 mt-0.5">
-                          <span className="font-display font-extrabold text-base text-neutral-900 font-mono">
-                            Rp {Number(tipQrisData.totalAmount || 0).toLocaleString('id-ID')}
+                          <span className={`font-display font-extrabold text-base ${theme.servicePrice} font-mono`}>
+                            Rp {Number(effectiveTipQrisData.totalAmount || 0).toLocaleString('id-ID')}
                           </span>
                           <button
                             type="button"
                             onClick={() => {
-                              navigator.clipboard.writeText(String(tipQrisData.totalAmount));
+                              navigator.clipboard.writeText(String(effectiveTipQrisData.totalAmount));
                               setCopiedTipAmount(true);
                               setTimeout(() => setCopiedTipAmount(false), 2000);
                             }}
-                            className="px-2 py-0.5 rounded-md bg-neutral-900 text-white text-[10px] font-bold cursor-pointer hover:bg-neutral-800 transition-colors"
+                            className={`px-2 py-0.5 rounded-md ${theme.accentBg} ${theme.accentText} text-[10px] font-bold cursor-pointer transition-colors`}
                           >
                             {copiedTipAmount ? '✓ Disalin' : 'Salin'}
                           </button>
                         </div>
-                        <span className="text-[9px] text-amber-700 block mt-0.5">
-                          *Kode unik acak: +Rp {tipQrisData.uniqueCode} agar diverifikasi otomatis
-                        </span>
+                        {!effectiveTipQrisData.isDirectCapster && (
+                          <span className={`text-[9px] ${theme.textSecondary} block mt-0.5`}>
+                            *Kode unik acak: +Rp {effectiveTipQrisData.uniqueCode} agar diverifikasi otomatis
+                          </span>
+                        )}
                       </div>
 
-                      {/* Status Polling Animation */}
-                      <div className="flex items-center justify-center gap-1.5 text-[11px] text-neutral-500 font-medium pt-0.5">
-                        <span className="relative flex h-2 w-2">
-                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                          <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                        </span>
-                        <span>Menunggu pembayaran otomatis...</span>
-                      </div>
+                      {effectiveTipQrisData.isDirectCapster ? (
+                        <button
+                          type="button"
+                          onClick={() => setTipPaid(true)}
+                          className={`w-full py-2.5 rounded-xl ${theme.accentBg} ${theme.accentText} text-xs font-bold cursor-pointer transition-transform active:scale-95`}
+                        >
+                          ✓ Saya Sudah Transfer
+                        </button>
+                      ) : (
+                        <div className={`flex items-center justify-center gap-1.5 text-[11px] ${theme.textSecondary} font-medium pt-0.5`}>
+                          <span className="relative flex h-2 w-2">
+                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                            <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                          </span>
+                          <span>Menunggu pembayaran otomatis...</span>
+                        </div>
+                      )}
 
                     </div>
                   ) : null}
@@ -3144,23 +3316,23 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                   {/* Input fields for customer */}
                   <div className="space-y-2">
                     <div>
-                      <label className="text-[11px] font-medium text-neutral-600 block mb-0.5">Nama Kamu (Opsional)</label>
+                      <label className={`text-[11px] font-medium ${theme.textSecondary} block mb-0.5`}>Nama Kamu (Opsional)</label>
                       <input
                         type="text"
                         value={tipperName}
                         onChange={(e) => setTipperName(e.target.value)}
                         placeholder="Nama kamu"
-                        className="w-full px-2.5 py-1.5 text-xs bg-neutral-50 border border-neutral-200 rounded-lg outline-none focus:border-neutral-900 focus:bg-white"
+                        className={`w-full px-2.5 py-1.5 text-xs ${theme.serviceCardBg} border ${theme.cardBorder} ${theme.textPrimary} rounded-lg outline-none`}
                       />
                     </div>
                     <div>
-                      <label className="text-[11px] font-medium text-neutral-600 block mb-0.5">Pesan (Opsional)</label>
+                      <label className={`text-[11px] font-medium ${theme.textSecondary} block mb-0.5`}>Pesan (Opsional)</label>
                       <input
                         type="text"
                         value={tipperMessage}
                         onChange={(e) => setTipperMessage(e.target.value)}
                         placeholder="Tulis pesan untuk capster..."
-                        className="w-full px-2.5 py-1.5 text-xs bg-neutral-50 border border-neutral-200 rounded-lg outline-none focus:border-neutral-900 focus:bg-white"
+                        className={`w-full px-2.5 py-1.5 text-xs ${theme.serviceCardBg} border ${theme.cardBorder} ${theme.textPrimary} rounded-lg outline-none`}
                       />
                     </div>
                   </div>
@@ -3168,7 +3340,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                   <button
                     type="button"
                     onClick={() => { setIsTippingOpen(false); setTipPaid(false); }}
-                    className="w-full py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-600 font-semibold text-xs rounded-xl transition-colors cursor-pointer text-center"
+                    className={`w-full py-2.5 ${theme.outlineBtn} font-semibold text-xs rounded-xl transition-colors cursor-pointer text-center`}
                   >
                     Tutup
                   </button>
@@ -3505,7 +3677,9 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                 <Ticket className="w-4 h-4" />
               </div>
               <div className="min-w-0 text-left">
-                <div className="text-[10px] uppercase font-bold text-emerald-200">Tiket Reservasi Anda Aktif</div>
+                <div className="text-[10px] uppercase font-bold text-emerald-200">
+                  Tiket Aktif{activeTicket.status ? ` • ${activeTicket.status}` : ''}
+                </div>
                 <div className="text-xs font-bold text-white truncate">
                   {activeTicket.date} • {activeTicket.time} WIB
                 </div>

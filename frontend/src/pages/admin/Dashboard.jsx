@@ -774,6 +774,265 @@ export default function AdminMasterDashboard() {
     }
   };
 
+  // ─── HELPER SISA LANGGANAN BARBER ───
+  const getSubscriptionInfo = useCallback((b, overridePlan = null) => {
+    const cachedPlan = typeof localStorage !== 'undefined' && b
+      ? (localStorage.getItem(`ecukur_plan_${b.id}`) || (b.slug ? localStorage.getItem(`ecukur_plan_${b.slug}`) : null))
+      : null;
+    const plan = overridePlan || b?.plan || cachedPlan || 'free';
+    if (plan === 'free') {
+      return {
+        plan,
+        label: 'Gratis',
+        subLabel: 'Tanpa masa aktif',
+        daysLeft: null,
+        expiresAt: null,
+        badgeClass: 'bg-neutral-100 text-neutral-600 border border-neutral-200'
+      };
+    }
+
+    const cachedExp = typeof localStorage !== 'undefined' && b
+      ? (localStorage.getItem(`ecukur_plan_expires_${b.id}`) || (b.slug ? localStorage.getItem(`ecukur_plan_expires_${b.slug}`) : null))
+      : null;
+    const rawExpires = b?.planExpiresAt || b?.features?.planExpiresAt || cachedExp || null;
+    if (!rawExpires) {
+      return {
+        plan,
+        label: 'Aktif (Manual)',
+        subLabel: 'Belum ada batas tanggal',
+        daysLeft: null,
+        expiresAt: null,
+        badgeClass: 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+      };
+    }
+
+    const expDate = new Date(rawExpires);
+    if (Number.isNaN(expDate.getTime())) {
+      return {
+        plan,
+        label: 'Aktif',
+        subLabel: '-',
+        daysLeft: null,
+        expiresAt: null,
+        badgeClass: 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+      };
+    }
+
+    const daysLeft = Math.ceil((expDate.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+    const dateText = expDate.toLocaleDateString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric'
+    });
+
+    if (daysLeft <= 0) {
+      return {
+        plan,
+        label: 'Kedaluwarsa',
+        subLabel: `Habis ${dateText}`,
+        daysLeft: 0,
+        expiresAt: expDate.toISOString(),
+        badgeClass: 'bg-red-50 text-red-700 border border-red-200'
+      };
+    }
+
+    if (daysLeft <= 7) {
+      return {
+        plan,
+        label: `Sisa ${daysLeft} hari`,
+        subLabel: `s.d. ${dateText}`,
+        daysLeft,
+        expiresAt: expDate.toISOString(),
+        badgeClass: 'bg-amber-50 text-amber-800 border border-amber-200'
+      };
+    }
+
+    return {
+      plan,
+      label: `Sisa ${daysLeft} hari`,
+      subLabel: `s.d. ${dateText}`,
+      daysLeft,
+      expiresAt: expDate.toISOString(),
+      badgeClass: 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+    };
+  }, []);
+
+  // ─── MODAL TAMBAH / PERPANJANG LANGGANAN MANUAL DARI ADMIN ───
+  const [extendingBarberId, setExtendingBarberId] = useState(null);
+  const [manualSubModal, setManualSubModal] = useState({
+    isOpen: false,
+    barber: null,
+    plan: 'capster',
+    presetDays: '30',
+    customDays: '30',
+    openedAt: 0,
+    saving: false
+  });
+
+  const handleOpenManualSubModal = (targetBarber) => {
+    if (!targetBarber) return;
+    const cachedPlan = typeof localStorage !== 'undefined'
+      ? (localStorage.getItem(`ecukur_plan_${targetBarber.id}`) || localStorage.getItem(`ecukur_plan_${targetBarber.slug}`))
+      : null;
+    const currentPlan = targetBarber.plan || cachedPlan || 'free';
+    setManualSubModal({
+      isOpen: true,
+      barber: targetBarber,
+      plan: currentPlan === 'free' ? 'capster' : currentPlan,
+      presetDays: '30',
+      customDays: '30',
+      openedAt: Date.now(),
+      saving: false
+    });
+  };
+
+  const computeNewSubscriptionExpiry = (targetBarber, selectedPlan, daysToAdd, refNowMs = Date.now(), resetFromNow = false) => {
+    if (selectedPlan === 'free') return null;
+    const subInfo = getSubscriptionInfo(targetBarber);
+    const currentExpMs = subInfo.expiresAt ? new Date(subInfo.expiresAt).getTime() : 0;
+    const baseMs = !resetFromNow && currentExpMs > refNowMs && subInfo.plan !== 'free' ? currentExpMs : refNowMs;
+    return new Date(baseMs + Math.max(1, Number(daysToAdd) || 30) * 24 * 60 * 60 * 1000).toISOString();
+  };
+
+  // Aksi Cepat Inline Superadmin (+14 Hari, +30 Hari, +90 Hari, +1 Thn, Reset Trial)
+  const handleQuickExtendSubscription = async (targetBarber, daysToAdd, { resetFromNow = false } = {}) => {
+    if (!targetBarber || extendingBarberId === targetBarber.id) return;
+    setExtendingBarberId(targetBarber.id);
+    try {
+      const cachedPlan = typeof localStorage !== 'undefined'
+        ? (localStorage.getItem(`ecukur_plan_${targetBarber.id}`) || localStorage.getItem(`ecukur_plan_${targetBarber.slug}`))
+        : null;
+      const currentPlan = targetBarber.plan || cachedPlan || 'free';
+      const targetPlan = currentPlan === 'free' ? 'capster' : currentPlan;
+      const profileType = targetPlan === 'capster' ? 'capster' : 'barber';
+      const newExpiryIso = computeNewSubscriptionExpiry(targetBarber, targetPlan, daysToAdd, Date.now(), resetFromNow);
+
+      try {
+        if (targetBarber.id) {
+          localStorage.setItem(`ecukur_plan_${targetBarber.id}`, targetPlan);
+          if (newExpiryIso) localStorage.setItem(`ecukur_plan_expires_${targetBarber.id}`, newExpiryIso);
+        }
+        if (targetBarber.slug) {
+          localStorage.setItem(`ecukur_plan_${targetBarber.slug}`, targetPlan);
+          if (newExpiryIso) localStorage.setItem(`ecukur_plan_expires_${targetBarber.slug}`, newExpiryIso);
+        }
+        if (targetBarber.user_id) localStorage.setItem(`ecukur_user_plan_${targetBarber.user_id}`, targetPlan);
+        if (targetBarber.email) localStorage.setItem(`ecukur_user_plan_${targetBarber.email.toLowerCase()}`, targetPlan);
+      } catch {}
+
+      const updateResult = await updateBarber(targetBarber.id, {
+        plan: targetPlan,
+        profileType,
+        planExpiresAt: newExpiryIso,
+        features: {
+          ...(targetBarber.features || {}),
+          plan: targetPlan,
+          team: targetPlan === 'barber',
+          planExpiresAt: newExpiryIso
+        }
+      });
+
+      if (updateResult && updateResult.error && !updateResult.success) {
+        throw new Error(updateResult.error);
+      }
+
+      if (isSupabaseConfigured && targetBarber.user_id) {
+        try {
+          await supabase.from('users').update({ role: 'BARBER' }).eq('id', targetBarber.user_id);
+        } catch {}
+      }
+
+      showToast(
+        resetFromNow
+          ? `🔄 Trial ${targetBarber.name} di-reset menjadi 14 hari dari hari ini!`
+          : `✓ ${targetBarber.name} berhasil ditambah +${daysToAdd} hari!`
+      );
+      if (typeof fetchBarbersFromSupabase === 'function') {
+        await fetchBarbersFromSupabase();
+      }
+      void loadRegisteredUsers();
+    } catch (err) {
+      showToast('Gagal memperpanjang langganan: ' + (err?.message || 'Error'));
+    } finally {
+      setExtendingBarberId(null);
+    }
+  };
+
+  const handleSaveManualSubscription = async (e) => {
+    e.preventDefault();
+    const target = manualSubModal.barber;
+    if (!target) return;
+
+    const selectedPlan = manualSubModal.plan;
+    const daysNum = manualSubModal.presetDays === 'custom'
+      ? Number(manualSubModal.customDays || 0)
+      : Number(manualSubModal.presetDays || 30);
+
+    if (selectedPlan !== 'free' && (!Number.isFinite(daysNum) || daysNum < 1)) {
+      showToast('Masukkan jumlah hari minimal 1 hari');
+      return;
+    }
+
+    setManualSubModal((prev) => ({ ...prev, saving: true }));
+    try {
+      const newExpiryIso = computeNewSubscriptionExpiry(target, selectedPlan, daysNum);
+      const profileType = selectedPlan === 'capster' ? 'capster' : 'barber';
+
+      try {
+        if (target.id) {
+          localStorage.setItem(`ecukur_plan_${target.id}`, selectedPlan);
+          if (newExpiryIso) localStorage.setItem(`ecukur_plan_expires_${target.id}`, newExpiryIso);
+          else localStorage.removeItem(`ecukur_plan_expires_${target.id}`);
+        }
+        if (target.slug) {
+          localStorage.setItem(`ecukur_plan_${target.slug}`, selectedPlan);
+          if (newExpiryIso) localStorage.setItem(`ecukur_plan_expires_${target.slug}`, newExpiryIso);
+          else localStorage.removeItem(`ecukur_plan_expires_${target.slug}`);
+        }
+        if (target.user_id) localStorage.setItem(`ecukur_user_plan_${target.user_id}`, selectedPlan);
+        if (target.email) localStorage.setItem(`ecukur_user_plan_${target.email.toLowerCase()}`, selectedPlan);
+      } catch {}
+
+      const updateResult = await updateBarber(target.id, {
+        plan: selectedPlan,
+        profileType,
+        planExpiresAt: newExpiryIso,
+        features: {
+          ...(target.features || {}),
+          plan: selectedPlan,
+          team: selectedPlan === 'barber',
+          planExpiresAt: newExpiryIso
+        }
+      });
+
+      if (updateResult && updateResult.error && !updateResult.success) {
+        throw new Error(updateResult.error);
+      }
+
+      if (isSupabaseConfigured && target.user_id) {
+        try {
+          const targetRole = selectedPlan === 'free' ? 'CUSTOMER' : 'BARBER';
+          await supabase.from('users').update({ role: targetRole }).eq('id', target.user_id);
+        } catch {}
+      }
+
+      showToast(
+        selectedPlan === 'free'
+          ? `Langganan ${target.name} dikembalikan ke Free.`
+          : `✓ Langganan ${target.name} (${selectedPlan.toUpperCase()}) +${daysNum} hari berhasil disimpan!`
+      );
+      setManualSubModal({ isOpen: false, barber: null, plan: 'capster', presetDays: '30', customDays: '30', saving: false });
+
+      if (typeof fetchBarbersFromSupabase === 'function') {
+        await fetchBarbersFromSupabase();
+      }
+      void loadRegisteredUsers();
+    } catch (err) {
+      showToast('Gagal menyimpan langganan: ' + (err?.message || 'Error'));
+      setManualSubModal((prev) => ({ ...prev, saving: false }));
+    }
+  };
+
   // ─── HANDLE UBAH AKUN PENGGUNA TERDAFTAR (FREE / CUSTOMER -> CAPSTER / BARBER) ───
   const handleSetUserAccountPlan = async (user, newPlan) => {
     try {
@@ -2212,19 +2471,43 @@ export default function AdminMasterDashboard() {
                                 </td>
 
                                 <td className="py-3.5 px-4">
-                                  <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold font-mono uppercase ${
-                                    currentPlan === 'barber'
-                                      ? 'bg-amber-100 text-amber-900 border border-amber-300'
-                                      : currentPlan === 'capster'
-                                        ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
-                                        : 'bg-neutral-100 text-neutral-700 border border-neutral-300'
-                                  }`}>
-                                    {currentPlan === 'barber' ? 'Studio Barber' : currentPlan === 'capster' ? 'Capster' : 'Free (Customer)'}
-                                  </span>
+                                  <div className="space-y-1">
+                                    <span className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold font-mono uppercase ${
+                                      currentPlan === 'barber'
+                                        ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                        : currentPlan === 'capster'
+                                          ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                                          : 'bg-neutral-100 text-neutral-700 border border-neutral-300'
+                                    }`}>
+                                      {currentPlan === 'barber' ? 'Studio Barber' : currentPlan === 'capster' ? 'Capster' : 'Free (Customer)'}
+                                    </span>
+                                    {linkedBarber && currentPlan !== 'free' && (() => {
+                                      const subInfo = getSubscriptionInfo(linkedBarber, currentPlan);
+                                      return (
+                                        <div className="text-[10px] font-mono text-neutral-500">
+                                          <span className={`inline-block px-1.5 py-0.5 rounded font-semibold ${subInfo.badgeClass}`}>
+                                            {subInfo.label}
+                                          </span>
+                                          {subInfo.subLabel && <span className="block mt-0.5 text-neutral-400">{subInfo.subLabel}</span>}
+                                        </div>
+                                      );
+                                    })()}
+                                  </div>
                                 </td>
 
                                 <td className="py-3.5 px-4 text-right">
                                   <div className="flex items-center justify-end gap-2">
+                                    {linkedBarber && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenManualSubModal(linkedBarber)}
+                                        className="px-2.5 py-1.5 rounded-xl border border-[#285844]/30 bg-emerald-50/70 hover:bg-emerald-100 text-[#285844] text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                                        title="Tambah / Perpanjang Masa Aktif Langganan"
+                                      >
+                                        <Plus className="w-3 h-3" />
+                                        <span>Durasi</span>
+                                      </button>
+                                    )}
                                     <select
                                       value={currentPlan}
                                       onChange={(e) => handleSetUserAccountPlan(u, e.target.value)}
@@ -2315,137 +2598,179 @@ export default function AdminMasterDashboard() {
                 <div className="bg-white rounded-2xl border border-neutral-200 shadow-2xs overflow-hidden">
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
-                      <thead className="bg-neutral-50 border-b border-neutral-200 text-neutral-600 font-bold uppercase tracking-wider text-[10px]">
+                      <thead className="bg-neutral-50 border-b border-neutral-200 text-neutral-500 font-bold uppercase tracking-wider text-[10px]">
                         <tr>
-                          <th className="py-3 px-4">Barber / Studio</th>
-                          <th className="py-3 px-4">Bio Link URL</th>
-                          <th className="py-3 px-4">Paket Langganan</th>
-                          <th className="py-3 px-4">Kota / Wilayah</th>
-                          <th className="py-3 px-4">Layanan</th>
-                          <th className="py-3 px-4">Booking Masuk</th>
-                          <th className="py-3 px-4">Saldo Tip</th>
-                          <th className="py-3 px-4">Status Akun</th>
-                          <th className="py-3 px-4 text-right">Aksi</th>
+                          <th className="py-3.5 px-4">Nama Barber / Studio</th>
+                          <th className="py-3.5 px-4">Status</th>
+                          <th className="py-3.5 px-4">Masa Berlaku</th>
+                          <th className="py-3.5 px-4">Sisa Hari</th>
+                          <th className="py-3.5 px-4">Paket</th>
+                          <th className="py-3.5 px-4 text-right">Aksi Cepat Superadmin</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-neutral-100">
                         {filteredBarbers.length === 0 ? (
                           <tr>
-                            <td colSpan={9} className="py-8 text-center text-neutral-400">
+                            <td colSpan={6} className="py-8 text-center text-neutral-400">
                               Tidak ditemukan barber yang sesuai pencarian.
                             </td>
                           </tr>
                         ) : (
                           filteredBarbers.map((b) => {
-                            const barberBookingsCount = bookings.filter(x => x.barberId === b.id || x.barberName === b.name).length;
                             const cachedPlan = typeof localStorage !== 'undefined'
                               ? (localStorage.getItem(`ecukur_plan_${b.id}`) || localStorage.getItem(`ecukur_plan_${b.slug}`))
                               : null;
                             const currentPlan = b?.plan || cachedPlan || 'free';
+                            const subInfo = getSubscriptionInfo(b, currentPlan);
+                            const isActiveAccount = (b.accountStatus || 'ACTIVE') === 'ACTIVE';
+                            const isExtending = extendingBarberId === b.id;
+
+                            const expiryDateFormatted = subInfo.expiresAt
+                              ? new Date(subInfo.expiresAt).toLocaleDateString('id-ID', {
+                                  day: 'numeric',
+                                  month: 'short',
+                                  year: 'numeric'
+                                })
+                              : '-';
 
                             return (
                               <tr key={b.id} className="hover:bg-neutral-50/70 transition-colors">
+                                {/* Nama Barber + Slug / ID */}
                                 <td className="py-3.5 px-4">
-                                  <div className="flex items-center gap-2.5">
-                                    <div className="w-8 h-8 rounded-full overflow-hidden bg-neutral-100 border border-neutral-200 shrink-0 flex items-center justify-center font-bold text-xs text-[#285844]">
-                                      {b.photo ? (
-                                        <img src={b.photo} alt={b.name} className="w-full h-full object-cover" />
-                                      ) : (
-                                        (b.name || 'B').charAt(0).toUpperCase()
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="font-bold text-[13px] text-neutral-900 truncate">{b.name}</span>
+                                      {(currentPlan === 'barber' || currentPlan === 'capster') && (
+                                        <VerifiedBadge 
+                                          className="w-3.5 h-3.5 shrink-0" 
+                                          title={currentPlan === 'barber' ? 'Studio Barber Resmi (99K)' : 'Capster Pro (49K)'} 
+                                        />
                                       )}
                                     </div>
-                                    <div className="min-w-0">
-                                      <div className="flex items-center gap-1">
-                                        <span className="font-bold text-neutral-900 block truncate">{b.name}</span>
-                                        {(currentPlan === 'barber' || currentPlan === 'capster') && (
-                                          <VerifiedBadge 
-                                            className="w-3.5 h-3.5" 
-                                            title={currentPlan === 'barber' ? 'Studio Barber Resmi (99K)' : 'Capster Pro (49K)'} 
-                                          />
-                                        )}
-                                      </div>
-                                    </div>
+                                    <span className="font-mono text-[10.5px] text-neutral-400 block truncate mt-0.5">
+                                      /{b.slug || b.id} • ID: {String(b.id || '').slice(0, 18)}
+                                    </span>
                                   </div>
                                 </td>
 
-                                <td className="py-3.5 px-4 font-mono text-[11px] text-[#285844]">
-                                  /{b.slug || b.id}
-                                </td>
-
-                                {/* Plan Switcher Dropdown */}
-                                <td className="py-3.5 px-4">
-                                  <select
-                                    value={currentPlan}
-                                    onChange={(e) => handleChangeBarberPlan(b.id, e.target.value)}
-                                    className={`px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer border outline-none ${
-                                      currentPlan === 'barber' 
-                                        ? 'bg-amber-50 text-amber-900 border-amber-300' 
-                                        : currentPlan === 'capster'
-                                          ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
-                                          : 'bg-neutral-100 text-neutral-700 border-neutral-300'
-                                    }`}
-                                    title="Ubah paket akun (Free / Capster / Barber)"
-                                  >
-                                    <option value="free">Free (Gratis)</option>
-                                    <option value="capster">Capster Pro (49K)</option>
-                                    <option value="barber">Studio Resmi (99K)</option>
-                                  </select>
-                                </td>
-
-                                <td className="py-3.5 px-4 font-mono">
-                                  <span className="font-medium text-neutral-700 block">{b.locationCity || '-'}</span>
-                                </td>
-
-                                <td className="py-3.5 px-4 font-mono">
-                                  {(b.services || []).length} Menu
-                                </td>
-
-                                <td className="py-3.5 px-4 font-mono font-semibold text-neutral-900">
-                                  {barberBookingsCount}
-                                </td>
-
-                                <td className="py-3.5 px-4 font-mono font-semibold text-amber-700">
-                                  {formatRupiah(b.tipBalance || 0)}
-                                </td>
-
-                                <td className="py-3.5 px-4">
-                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                    (b.accountStatus || 'ACTIVE') === 'ACTIVE' 
-                                      ? 'bg-emerald-50 text-emerald-800' 
-                                      : 'bg-neutral-100 text-neutral-600'
+                                {/* Status Akun */}
+                                <td className="py-3.5 px-4 whitespace-nowrap">
+                                  <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                                    isActiveAccount
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      : 'bg-neutral-100 text-neutral-600 border-neutral-200'
                                   }`}>
-                                    {b.accountStatus || 'ACTIVE'}
+                                    {isActiveAccount && <CheckCircle2 className="w-3 h-3" />}
+                                    <span>{isActiveAccount ? 'Aktif' : 'Suspended'}</span>
                                   </span>
                                 </td>
 
-                                <td className="py-3.5 px-4 text-right">
-                                  <div className="flex items-center justify-end gap-1.5">
+                                {/* Masa Berlaku */}
+                                <td className="py-3.5 px-4 font-mono text-xs text-neutral-700 whitespace-nowrap">
+                                  {expiryDateFormatted}
+                                </td>
+
+                                {/* Sisa Hari */}
+                                <td className="py-3.5 px-4 whitespace-nowrap font-bold text-xs">
+                                  {currentPlan === 'free' ? (
+                                    <span className="text-neutral-400 font-medium">Gratis</span>
+                                  ) : subInfo.daysLeft === null ? (
+                                    <span className="text-emerald-700">Manual</span>
+                                  ) : subInfo.daysLeft <= 0 ? (
+                                    <span className="text-red-600">Habis</span>
+                                  ) : (
+                                    <span className={subInfo.daysLeft <= 7 ? 'text-amber-600' : 'text-emerald-700'}>
+                                      {subInfo.daysLeft} Hari
+                                    </span>
+                                  )}
+                                </td>
+
+                                {/* Paket */}
+                                <td className="py-3.5 px-4 whitespace-nowrap">
+                                  <select
+                                    value={currentPlan}
+                                    onChange={(e) => handleChangeBarberPlan(b.id, e.target.value)}
+                                    className="px-2.5 py-1 rounded-lg text-xs font-medium text-neutral-800 bg-white border border-neutral-200 hover:border-neutral-300 cursor-pointer outline-none"
+                                    title="Ubah paket akun (Free / Capster / Barber)"
+                                  >
+                                    <option value="free">Free (Gratis)</option>
+                                    <option value="capster">Capster Pro (Rp 49k/bln)</option>
+                                    <option value="barber">Studio Resmi (Rp 99k/bln)</option>
+                                  </select>
+                                </td>
+
+                                {/* Aksi Cepat Superadmin */}
+                                <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center justify-end gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={isExtending}
+                                      onClick={() => handleQuickExtendSubscription(b, 14)}
+                                      className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                                    >
+                                      +14 Hari
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isExtending}
+                                      onClick={() => handleQuickExtendSubscription(b, 30)}
+                                      className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                                    >
+                                      +30 Hari
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isExtending}
+                                      onClick={() => handleQuickExtendSubscription(b, 90)}
+                                      className="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                                    >
+                                      +90 Hari
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isExtending}
+                                      onClick={() => handleQuickExtendSubscription(b, 365)}
+                                      className="px-2.5 py-1 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                                    >
+                                      +1 Thn
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isExtending}
+                                      onClick={() => handleQuickExtendSubscription(b, 14, { resetFromNow: true })}
+                                      className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                                      title="Reset masa aktif menjadi 14 hari dari hari ini"
+                                    >
+                                      Reset Trial
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const nextStatus = isActiveAccount ? 'SUSPENDED' : 'ACTIVE';
+                                        updateBarber(b.id, { accountStatus: nextStatus });
+                                        showToast(`Status ${b.name} diubah menjadi ${nextStatus}`);
+                                      }}
+                                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                                        isActiveAccount
+                                          ? 'bg-neutral-50 hover:bg-neutral-100 text-neutral-700 border-neutral-200'
+                                          : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+                                      }`}
+                                    >
+                                      {isActiveAccount ? 'Suspend' : 'Aktifkan'}
+                                    </button>
                                     <a
                                       href={`/${b.slug || b.id}`}
                                       target="_blank"
                                       rel="noreferrer"
-                                      className="p-1.5 rounded-lg border border-neutral-200 hover:border-neutral-300 text-neutral-600 hover:text-black transition-colors"
+                                      className="p-1.5 rounded-lg border border-neutral-200 hover:border-neutral-300 text-neutral-500 hover:text-black transition-colors"
                                       title="Lihat Bio Link Publik"
                                     >
                                       <ExternalLink className="w-3.5 h-3.5" />
                                     </a>
-
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const nextStatus = b.accountStatus === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE';
-                                        updateBarber(b.id, { accountStatus: nextStatus });
-                                        showToast(`Status ${b.name} diubah menjadi ${nextStatus}`);
-                                      }}
-                                      className="px-2 py-1 rounded-lg border border-neutral-200 hover:bg-neutral-100 text-[10px] font-semibold transition-colors cursor-pointer"
-                                    >
-                                      {b.accountStatus === 'ACTIVE' ? 'Suspend' : 'Aktifkan'}
-                                    </button>
-
                                     <button
                                       type="button"
                                       onClick={() => handleDeleteBarber(b)}
-                                      className="p-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                                      className="p-1.5 rounded-lg border border-neutral-200 text-neutral-400 hover:text-red-600 hover:border-red-200 hover:bg-red-50 transition-colors cursor-pointer"
                                       title="Hapus Barber dari Supabase"
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
@@ -3564,6 +3889,157 @@ export default function AdminMasterDashboard() {
             </motion.div>
           </div>
         )}
+      </AnimatePresence>
+
+      {/* Modal Tambah / Perpanjang Langganan Manual */}
+      <AnimatePresence>
+        {manualSubModal.isOpen && manualSubModal.barber && (() => {
+          const target = manualSubModal.barber;
+          const currentInfo = getSubscriptionInfo(target);
+          const daysToAdd = manualSubModal.presetDays === 'custom'
+            ? Number(manualSubModal.customDays || 0)
+            : Number(manualSubModal.presetDays || 30);
+          const previewExpiry = computeNewSubscriptionExpiry(target, manualSubModal.plan, daysToAdd, manualSubModal.openedAt || 0);
+          const previewDateStr = previewExpiry
+            ? new Date(previewExpiry).toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })
+            : 'Tidak ada (Gratis)';
+
+          return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45 backdrop-blur-xs">
+              <motion.div
+                initial={{ opacity: 0, scale: 0.96, y: 10 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.96, y: 10 }}
+                className="bg-white rounded-3xl border border-neutral-200 shadow-2xl w-full max-w-md overflow-hidden"
+              >
+                <div className="px-6 py-4 border-b border-neutral-100 flex items-center justify-between bg-neutral-50/70">
+                  <div>
+                    <h3 className="font-display font-bold text-base text-[#171717]">
+                      Tambah Langganan Manual
+                    </h3>
+                    <p className="text-[11px] text-neutral-500">
+                      {target.name} (<span className="font-mono">/{target.slug || target.id}</span>)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setManualSubModal((prev) => ({ ...prev, isOpen: false }))}
+                    className="p-2 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-200/60 rounded-xl cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <form onSubmit={handleSaveManualSubscription} className="p-6 space-y-4">
+                  {/* Status Saat Ini */}
+                  <div className="p-3 rounded-xl bg-neutral-50 border border-neutral-200 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="text-[10.5px] text-neutral-500 block">Status Saat Ini</span>
+                      <strong className="text-[#171717] uppercase">{currentInfo.plan}</strong>
+                      <span className="text-neutral-500 ml-1.5 text-[11px]">({currentInfo.subLabel})</span>
+                    </div>
+                    <span className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold ${currentInfo.badgeClass}`}>
+                      {currentInfo.label}
+                    </span>
+                  </div>
+
+                  {/* Pilih Paket */}
+                  <div>
+                    <label className="block text-xs font-bold text-neutral-700 mb-1.5">
+                      Paket Langganan
+                    </label>
+                    <select
+                      value={manualSubModal.plan}
+                      onChange={(e) => setManualSubModal((prev) => ({ ...prev, plan: e.target.value }))}
+                      className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-semibold text-neutral-900 outline-none focus:border-[#285844]"
+                    >
+                      <option value="capster">Capster Pro (Rp 49K/bln)</option>
+                      <option value="barber">Studio Resmi (Rp 99K/bln)</option>
+                      <option value="free">Free (Turunkan ke Gratis)</option>
+                    </select>
+                  </div>
+
+                  {/* Pilih Durasi */}
+                  {manualSubModal.plan !== 'free' && (
+                    <>
+                      <div>
+                        <label className="block text-xs font-bold text-neutral-700 mb-1.5">
+                          Tambah Masa Aktif
+                        </label>
+                        <div className="grid grid-cols-3 gap-2">
+                          {[
+                            { value: '7', label: '+7 Hari' },
+                            { value: '30', label: '+1 Bulan' },
+                            { value: '90', label: '+3 Bulan' },
+                            { value: '180', label: '+6 Bulan' },
+                            { value: '365', label: '+1 Tahun' },
+                            { value: 'custom', label: 'Custom' }
+                          ].map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => setManualSubModal((prev) => ({ ...prev, presetDays: opt.value }))}
+                              className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                                manualSubModal.presetDays === opt.value
+                                  ? 'bg-[#285844] text-white border-[#285844]'
+                                  : 'bg-white text-neutral-700 border-neutral-200 hover:bg-neutral-50'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {manualSubModal.presetDays === 'custom' && (
+                        <div>
+                          <label className="block text-xs font-bold text-neutral-700 mb-1.5">
+                            Jumlah Hari Tambahan
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={3650}
+                            required
+                            value={manualSubModal.customDays}
+                            onChange={(e) => setManualSubModal((prev) => ({ ...prev, customDays: e.target.value }))}
+                            className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-mono font-bold text-neutral-900 outline-none focus:border-[#285844]"
+                          />
+                        </div>
+                      )}
+
+                      <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-900">
+                        <span className="block text-[10.5px] text-emerald-700">
+                          {currentInfo.expiresAt && currentInfo.daysLeft > 0 && currentInfo.plan !== 'free'
+                            ? 'Ditambahkan di atas sisa masa aktif sekarang:'
+                            : 'Aktif mulai hari ini hingga:'}
+                        </span>
+                        <strong className="font-mono text-sm">{previewDateStr}</strong>
+                      </div>
+                    </>
+                  )}
+
+                  <div className="pt-2 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setManualSubModal((prev) => ({ ...prev, isOpen: false }))}
+                      className="px-4 py-2 border border-neutral-200 rounded-xl text-xs font-semibold text-neutral-600 hover:bg-neutral-100 cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={manualSubModal.saving}
+                      className="px-5 py-2 bg-[#285844] hover:bg-[#1E4334] text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50"
+                    >
+                      {manualSubModal.saving ? 'Menyimpan...' : 'Simpan Langganan'}
+                    </button>
+                  </div>
+                </form>
+              </motion.div>
+            </div>
+          );
+        })()}
       </AnimatePresence>
 
       {/* Floating Toast Notification */}

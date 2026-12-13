@@ -57,14 +57,27 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: 'Valid notification type is required' });
     }
 
+    const payload = {
+      chat_id: requestedChatId,
+      text: textToSend,
+      parse_mode: 'HTML'
+    };
+
+    if (type === 'WITHDRAWAL') {
+      payload.reply_markup = {
+        inline_keyboard: [
+          [
+            { text: '💸 Cek Antrean Withdraw', callback_data: 'cb_withdrawals' },
+            { text: '🌐 Buka Dashboard Admin', url: 'https://ecukur.biz.id/admin/dashboard' }
+          ]
+        ]
+      };
+    }
+
     const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: requestedChatId,
-        text: textToSend,
-        parse_mode: 'HTML'
-      })
+      body: JSON.stringify(payload)
     });
 
     const result = await response.json();

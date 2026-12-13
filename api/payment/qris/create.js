@@ -186,12 +186,12 @@ export default async function handler(req, res) {
       // Paket Langganan Capster Pro Resmi: 1 bln (49K), 3 bln (139K), 6 bln (265K), 12 bln (499K)
       baseAmount = PRICING_BUNDLES.capster[durationMonths] || 49000;
     } else if (type === 'TIP') {
-      // Batas TIP sukarela: minimal Rp 5.000 dan maksimal Rp 10.000.000
+      // Batas TIP sukarela: minimal Rp 2.000 dan maksimal Rp 10.000.000
       const tipNum = Number(amount);
-      if (!Number.isSafeInteger(tipNum) || tipNum < 5000 || tipNum > 10000000) {
+      if (!Number.isSafeInteger(tipNum) || tipNum < 2000 || tipNum > 10000000) {
         return res.status(400).json({
           success: false,
-          message: 'Nominal tip minimal Rp 5.000 dan maksimal Rp 10.000.000 (harus berupa bilangan bulat).'
+          message: 'Nominal tip minimal Rp 2.000 dan maksimal Rp 10.000.000 (harus berupa bilangan bulat).'
         });
       }
       baseAmount = tipNum;
@@ -286,6 +286,42 @@ export default async function handler(req, res) {
         success: false,
         message: 'Gagal mencatat transaksi pembayaran ke database. Instruksi QRIS dibatalkan demi keamanan transaksi.'
       });
+    }
+
+    // 6. Notifikasi Otomatis Internal Developer ke Telegram saat ada Tagihan QRIS PENDING baru
+    const tgToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    const tgGroupId = (process.env.TELEGRAM_GROUP_ID || '-1004385368403').trim();
+    if (tgToken && tgGroupId) {
+      const safeName = String(resolvedCustomerName || 'Pelanggan').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const nowWib = new Date().toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' });
+      const pendingText =
+        `⏳ <b>[TAGIHAN QRIS PENDING]</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `• <b>Tipe:</b> ${type}\n` +
+        `• <b>Nama:</b> ${safeName}\n` +
+        `• <b>Total:</b> <b>Rp ${totalAmount.toLocaleString('id-ID')}</b> (kode: ${uniqueCode})\n` +
+        `• <b>Ref:</b> <code>${referenceId}</code>\n` +
+        `• <b>Waktu:</b> ${nowWib} WIB\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `<i>Menunggu transfer. Tap tombol di bawah jika perlu verifikasi manual:</i>`;
+
+      fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: tgGroupId,
+          text: pendingText,
+          parse_mode: 'HTML',
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: '✅ Verif Lunas', callback_data: `cb_verif:${referenceId}` },
+                { text: '🔍 Cek Detail', callback_data: `cb_order:${referenceId}` }
+              ]
+            ]
+          }
+        })
+      }).catch(() => {});
     }
 
     return res.status(200).json({ success: true, payment });

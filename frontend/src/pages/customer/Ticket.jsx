@@ -107,40 +107,46 @@ export default function CustomerTicket() {
         })();
 
       if (isSupabaseConfigured) {
-        try {
-          const { booking: data } = await fetchBookingTracking(id, ticketToken);
-          if (data && isMounted) {
-            setBooking({
-              id: data.id,
-              customerName: data.customerName || 'Pelanggan',
-              customerPhone: data.customerPhone || '-',
-              barberId: data.barberId || '',
-              barberName: data.barberName || 'Barber E-CUKUR',
-              capsterId: data.capsterId || null,
-              capsterName: data.capsterName || null,
-              serviceName: data.serviceName || 'Layanan Cukur',
-              date: data.date || 'Hari Ini',
-              time: data.startTime ? String(data.startTime).substring(0, 5) : (data.time || '10:00'),
-              status: dbToUiStatus(data.status),
-              paymentMethod: data.paymentMethod || 'QRIS',
-              paymentStatus: data.paymentStatus || 'UNPAID',
-              price: Number(data.price) || 0,
-              servicePrice: data.servicePrice != null ? Number(data.servicePrice) : Number(data.price) || 0,
-              shippingFee: Number(data.shippingFee) || 0,
-              distanceKm: data.distanceKm != null ? Number(data.distanceKm) : null,
-              bookingMode: data.bookingMode || 'studio',
-              customerAddress: data.customerAddress || '',
-              customerLat: data.customerLat != null ? Number(data.customerLat) : null,
-              customerLng: data.customerLng != null ? Number(data.customerLng) : null,
-              createdAt: data.createdAt,
-              ticketToken
-            });
-            setLoading(false);
-            return;
+        const fetchLiveStatus = async () => {
+          try {
+            const { booking: data } = await fetchBookingTracking(id, ticketToken);
+            if (data && isMounted) {
+              setBooking({
+                id: data.id,
+                customerName: data.customerName || 'Pelanggan',
+                customerPhone: data.customerPhone || '-',
+                barberId: data.barberId || '',
+                barberName: data.barberName || 'Barber E-CUKUR',
+                capsterId: data.capsterId || null,
+                capsterName: data.capsterName || null,
+                serviceName: data.serviceName || 'Layanan Cukur',
+                date: data.date || 'Hari Ini',
+                time: data.startTime ? String(data.startTime).substring(0, 5) : (data.time || '10:00'),
+                status: dbToUiStatus(data.status),
+                paymentMethod: data.paymentMethod || 'QRIS',
+                paymentStatus: data.paymentStatus || 'UNPAID',
+                price: Number(data.price) || 0,
+                servicePrice: data.servicePrice != null ? Number(data.servicePrice) : Number(data.price) || 0,
+                shippingFee: Number(data.shippingFee) || 0,
+                distanceKm: data.distanceKm != null ? Number(data.distanceKm) : null,
+                bookingMode: data.bookingMode || 'studio',
+                customerAddress: data.customerAddress || '',
+                customerLat: data.customerLat != null ? Number(data.customerLat) : null,
+                customerLng: data.customerLng != null ? Number(data.customerLng) : null,
+                createdAt: data.createdAt,
+                ticketToken
+              });
+              setLoading(false);
+              return true;
+            }
+          } catch (e) {
+            console.warn('Ticket tracking fetch failed:', e);
           }
-        } catch (e) {
-          console.warn('Ticket tracking fetch failed:', e);
-        }
+          return false;
+        };
+
+        const found = await fetchLiveStatus();
+        if (found) return;
       }
 
       // Fetch semua booking bila belum sempat termuat
@@ -152,15 +158,102 @@ export default function CustomerTicket() {
 
     loadBooking();
 
+    // Live polling setiap 4 detik agar perubahan status dari admin barber langsung sinkron ke tiket
+    let pollTimer = null;
+    if (isSupabaseConfigured && id) {
+      const ticketTokenForPoll = new URLSearchParams(location.hash.replace(/^#/, '')).get('t')
+        || new URLSearchParams(location.search).get('token')
+        || (() => {
+          try {
+            const stored = JSON.parse(localStorage.getItem('ecukur_active_ticket') || 'null');
+            return stored?.id === id ? stored.ticketToken : null;
+          } catch {
+            return null;
+          }
+        })();
+
+      const pollLive = async () => {
+        try {
+          const { booking: data } = await fetchBookingTracking(id, ticketTokenForPoll);
+          if (data && isMounted) {
+            const uiStatus = dbToUiStatus(data.status);
+            setBooking((prev) => ({
+              ...(prev || {}),
+              id: data.id,
+              customerName: data.customerName || prev?.customerName || 'Pelanggan',
+              customerPhone: data.customerPhone || prev?.customerPhone || '-',
+              barberId: data.barberId || prev?.barberId || '',
+              barberName: data.barberName || prev?.barberName || 'Barber E-CUKUR',
+              capsterId: data.capsterId || prev?.capsterId || null,
+              capsterName: data.capsterName || prev?.capsterName || null,
+              serviceName: data.serviceName || prev?.serviceName || 'Layanan Cukur',
+              date: data.date || prev?.date || 'Hari Ini',
+              time: data.startTime ? String(data.startTime).substring(0, 5) : (data.time || prev?.time || '10:00'),
+              status: uiStatus,
+              paymentMethod: data.paymentMethod || prev?.paymentMethod || 'QRIS',
+              paymentStatus: data.paymentStatus || prev?.paymentStatus || 'UNPAID',
+              price: Number(data.price) || prev?.price || 0,
+              servicePrice: data.servicePrice != null ? Number(data.servicePrice) : (prev?.servicePrice ?? (Number(data.price) || 0)),
+              shippingFee: Number(data.shippingFee) || 0,
+              distanceKm: data.distanceKm != null ? Number(data.distanceKm) : null,
+              bookingMode: data.bookingMode || 'studio',
+              customerAddress: data.customerAddress || '',
+              customerLat: data.customerLat != null ? Number(data.customerLat) : null,
+              customerLng: data.customerLng != null ? Number(data.customerLng) : null,
+              createdAt: data.createdAt || prev?.createdAt,
+              ticketToken: ticketTokenForPoll
+            }));
+
+            if (['Selesai', 'Batal'].includes(uiStatus) && pollTimer) {
+              clearInterval(pollTimer);
+              pollTimer = null;
+            }
+          }
+        } catch {}
+      };
+
+      pollTimer = setInterval(pollLive, 4000);
+      const handleVisibility = () => {
+        if (document.visibilityState === 'visible') pollLive();
+      };
+      document.addEventListener('visibilitychange', handleVisibility);
+
+      return () => {
+        isMounted = false;
+        if (pollTimer) clearInterval(pollTimer);
+        document.removeEventListener('visibilitychange', handleVisibility);
+      };
+    }
+
     return () => {
       isMounted = false;
     };
   }, [id, bookings, fetchBookings, location.hash, location.search]);
 
-  // Simpan ke localStorage agar browser HP mengingat tiket ini
+  // Simpan ke localStorage agar browser HP mengingat tiket ini (hapus otomatis jika sudah Selesai/Batal atau > 24 jam)
   useEffect(() => {
     if (booking && typeof localStorage !== 'undefined') {
       try {
+        const normalizedStatus = String(booking.status || '').trim().toUpperCase();
+        if (['SELESAI', 'COMPLETED', 'BATAL', 'CANCELLED', 'EXPIRED'].includes(normalizedStatus)) {
+          localStorage.removeItem('ecukur_active_ticket');
+          return;
+        }
+
+        let existingSavedAt = null;
+        try {
+          const existing = JSON.parse(localStorage.getItem('ecukur_active_ticket') || 'null');
+          if (existing?.id === booking.id && existing?.savedAt) {
+            existingSavedAt = Number(existing.savedAt);
+          }
+        } catch {}
+
+        const savedAt = existingSavedAt || Date.now();
+        if (Date.now() - savedAt > 24 * 60 * 60 * 1000) {
+          localStorage.removeItem('ecukur_active_ticket');
+          return;
+        }
+
         const ticketData = {
           id: booking.id,
           ticketToken: booking.ticketToken,
@@ -177,7 +270,7 @@ export default function CustomerTicket() {
           customerAddress: booking.customerAddress || '',
           customerLat: booking.customerLat ?? null,
           customerLng: booking.customerLng ?? null,
-          savedAt: Date.now()
+          savedAt
         };
         localStorage.setItem('ecukur_active_ticket', JSON.stringify(ticketData));
       } catch {}
@@ -252,6 +345,42 @@ export default function CustomerTicket() {
     );
   }
 
+  // Jika admin sudah menandai Selesai atau Batal, tiket aktif otomatis hilang / dinonaktifkan
+  const normalizedUiStatus = String(booking.status || '').trim().toUpperCase();
+  if (['SELESAI', 'COMPLETED', 'BATAL', 'CANCELLED', 'EXPIRED'].includes(normalizedUiStatus)) {
+    const isCancelled = ['BATAL', 'CANCELLED', 'EXPIRED'].includes(normalizedUiStatus);
+    const backTarget = matchedBarber?.slug ? `/${matchedBarber.slug}` : '/';
+    return (
+      <div className="min-h-screen bg-[#F2F4F7] flex items-center justify-center p-4 text-[#171717]">
+        <div className="max-w-md w-full bg-white rounded-3xl p-6 sm:p-8 border border-neutral-200 text-center space-y-4 shadow-sm">
+          <div className={`w-14 h-14 rounded-full flex items-center justify-center mx-auto ${
+            isCancelled
+              ? 'bg-neutral-100 border border-neutral-200 text-neutral-500'
+              : 'bg-emerald-50 border border-emerald-200 text-[#1B4332]'
+          }`}>
+            <CheckCircle2 className="w-7 h-7" />
+          </div>
+          <h2 className="font-display font-extrabold text-xl">
+            {isCancelled ? 'Reservasi Dibatalkan' : 'Reservasi Telah Selesai'}
+          </h2>
+          <p className="text-xs text-neutral-500 leading-relaxed">
+            {isCancelled
+              ? `Reservasi Anda di ${booking.barberName} telah dibatalkan sehingga tiket ini sudah tidak berlaku.`
+              : `Terima kasih telah menggunakan layanan ${booking.barberName}! Layanan Anda sudah selesai dikonfirmasi oleh barbershop sehingga tiket ini otomatis berakhir.`}
+          </p>
+          <div className="pt-2 flex flex-col gap-2">
+            <Link
+              to={backTarget}
+              className="w-full py-3 bg-[#1B4332] hover:bg-[#143326] text-white font-bold text-xs rounded-xl transition-all shadow-xs"
+            >
+              {matchedBarber?.slug ? `Booking Lagi di ${booking.barberName}` : 'Kembali ke Beranda'}
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#F2F4F7] text-[#171717] font-sans antialiased flex flex-col selection:bg-[#1B4332] selection:text-white pb-16">
       
@@ -306,12 +435,24 @@ export default function CustomerTicket() {
             </div>
 
             <div className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold shadow-3xs ${
-              isPaid 
-                ? 'bg-[#E8F5E9] text-[#1B4332] border border-[#C8E6C9]' 
-                : 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+              booking.status === 'Sedang Dilayani'
+                ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
+                : booking.status === 'Terkonfirmasi' || isPaid
+                ? 'bg-[#E8F5E9] text-[#1B4332] border border-[#C8E6C9]'
+                : 'bg-amber-50 text-amber-900 border border-amber-200'
             }`}>
-              <CheckCircle2 className="w-3.5 h-3.5 text-[#1B4332]" />
-              <span>{isPaid ? 'Pembayaran Berhasil' : (booking.status === 'Terkonfirmasi' ? 'Terkonfirmasi' : 'Pembayaran Berhasil')}</span>
+              <CheckCircle2 className={`w-3.5 h-3.5 ${
+                booking.status === 'Sedang Dilayani' ? 'text-indigo-600' : 'text-[#1B4332]'
+              }`} />
+              <span>
+                {booking.status === 'Sedang Dilayani'
+                  ? 'Sedang Dilayani'
+                  : booking.status === 'Terkonfirmasi'
+                  ? 'Terkonfirmasi'
+                  : booking.status === 'Menunggu'
+                  ? (isPaid ? 'Lunas • Menunggu' : 'Menunggu Konfirmasi')
+                  : (isPaid ? 'Pembayaran Berhasil' : booking.status)}
+              </span>
             </div>
           </div>
 
