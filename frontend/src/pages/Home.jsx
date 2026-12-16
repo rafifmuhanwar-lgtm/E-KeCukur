@@ -14,7 +14,10 @@ import {
   BarChart2,
   Store,
   Crown,
-  Download
+  Download,
+  QrCode,
+  Ticket,
+  Users
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import Logo from '../components/Logo';
@@ -264,6 +267,18 @@ export default function Home() {
     {
       q: 'Apakah saya bisa mengubah informasi dan harga layanan kapan saja?',
       a: 'Ya, seluruh informasi seperti foto profil, daftar harga layanan, dan jam operasional / ketersediaan jadwal dapat diperbarui sewaktu-waktu melalui dashboard akun barber.'
+    },
+    {
+      q: 'Bagaimana sistem pembayaran QRIS & tiket pelanggan bekerja?',
+      a: 'Pelanggan melakukan pembayaran via QRIS dan dapat mengunggah bukti transfer langsung di halaman reservasi. Setelah pembayaran terverifikasi, pelanggan otomatis mendapatkan Booking Pass digital yang dapat diunduh sebagai gambar PNG atau JPG.'
+    },
+    {
+      q: 'Apakah barbershop bisa mencatat pelanggan yang datang langsung (walk-in)?',
+      a: 'Bisa. Melalui fitur Kasir Walk-in POS di Dashboard Barber, kasir atau pemilik studio dapat mencatat pelanggan walk-in beserta pilihan capsternya. Jadwal capster akan langsung tersinkronisasi dua arah dengan sistem booking online agar tidak terjadi jadwal ganda.'
+    },
+    {
+      q: 'Bagaimana cara kerja layanan panggilan (Home Service)?',
+      a: 'Barber dapat mengaktifkan mode Home Service dan mengatur tarif jarak dari studio. Saat memesan, pelanggan cukup menandai titik lokasi pada peta interaktif dan sistem akan menghitung jarak tempuh serta biaya transport secara otomatis.'
     }
   ];
 
@@ -738,7 +753,7 @@ export default function Home() {
       </section>
 
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-      {/* ━━━ 5. FEATURE SHOWCASE (THE 7 PILLARS) ━━━ */}
+      {/* ━━━ 5. FEATURE SHOWCASE (9 MODUL UTAMA) ━━━ */}
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
       <section id="fitur" className="scroll-mt-20 py-16 sm:py-24 bg-white border-y border-neutral-200">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
@@ -813,37 +828,74 @@ export default function Home() {
               <span className="text-xs font-mono text-neutral-400">Kalender Slot Otomatis</span>
             </div>
 
-            {/* Fitur E: Lokasi & Peta */}
+            {/* Fitur E: Lokasi, Peta & Home Service */}
             <div className="transform-gpu rounded-2xl border border-[#285844]/20 bg-gradient-to-br from-white via-[#F7F6F2] to-[#EBF2ED] p-6 flex flex-col justify-between shadow-[0_8px_18px_rgba(23,23,23,0.06)] transition-all duration-300 ease-out hover:border-[#285844]/40 hover:shadow-[0_18px_35px_rgba(40,88,68,0.16)] hover:[transform:perspective(900px)_rotateX(3deg)_rotateY(-2deg)_translateY(-5px)]">
               <div>
                 <div className="w-10 h-10 rounded-xl bg-[#D9E5DC] text-[#285844] flex items-center justify-center mb-4">
                   <MapPin className="w-5 h-5" />
                 </div>
-                <h3 className="font-display font-bold text-lg text-[#171717] mb-2">Lokasi & Google Maps</h3>
+                <h3 className="font-display font-bold text-lg text-[#171717] mb-2">Peta Lokasi & Home Service</h3>
                 <p className="text-sm text-neutral-600 leading-relaxed mb-4">
-                  Cantumkan alamat studio pangkas rambut dengan link navigasi Google Maps agar pelanggan tidak tersesat.
+                  Pin lokasi studio dengan navigasi Google Maps, plus mode layanan panggilan ke rumah dengan hitung jarak & ongkos transport otomatis.
                 </p>
               </div>
-              <span className="text-xs font-mono text-neutral-400">Integrasi Peta Sekali Klik</span>
+              <span className="text-xs font-mono text-neutral-400">Pin Peta & Ongkos Jarak Otomatis</span>
             </div>
 
-            {/* Fitur F & G: Statistik & Kustomisasi (Honest Demo Label) */}
+            {/* Fitur F: Statistik & Kustomisasi */}
             <div className="transform-gpu rounded-2xl border border-[#285844]/20 bg-gradient-to-br from-white via-[#F7F6F2] to-[#EBF2ED] p-6 flex flex-col justify-between shadow-[0_8px_18px_rgba(23,23,23,0.06)] transition-all duration-300 ease-out hover:border-[#285844]/40 hover:shadow-[0_18px_35px_rgba(40,88,68,0.16)] hover:[transform:perspective(900px)_rotateX(3deg)_rotateY(-2deg)_translateY(-5px)]">
               <div>
-                <div className="flex items-center gap-2 mb-4">
-                  <div className="w-10 h-10 rounded-xl bg-[#D9E5DC] text-[#285844] flex items-center justify-center">
-                    <BarChart2 className="w-5 h-5" />
-                  </div>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-neutral-200 text-neutral-700 font-semibold">
-                    Fitur Mendatang
-                  </span>
+                <div className="w-10 h-10 rounded-xl bg-[#D9E5DC] text-[#285844] flex items-center justify-center mb-4">
+                  <BarChart2 className="w-5 h-5" />
                 </div>
-                <h3 className="font-display font-bold text-lg text-[#171717] mb-2">Statistik & Kustomisasi</h3>
+                <h3 className="font-display font-bold text-lg text-[#171717] mb-2">Statistik & Kustomisasi Tema</h3>
                 <p className="text-sm text-neutral-600 leading-relaxed mb-4">
-                  Pantau jumlah klik profil dan kustomisasi tema warna halaman sesuai identitas tokomu.
+                  Pantau ringkasan omset, performa capster, dan ubah tema warna halaman link bio sesuai karakter tokomu langsung dari dashboard.
                 </p>
               </div>
-              <span className="text-xs font-mono text-neutral-400">Rencana Rilis Tahap Berikutnya</span>
+              <span className="text-xs font-mono text-neutral-400">Analitik Omset & Tema Eksklusif</span>
+            </div>
+
+            {/* Fitur G: Pembayaran QRIS & Tiket Digital */}
+            <div className="transform-gpu rounded-2xl border border-[#285844]/20 bg-gradient-to-br from-white via-[#F7F6F2] to-[#EBF2ED] p-6 flex flex-col justify-between shadow-[0_8px_18px_rgba(23,23,23,0.06)] transition-all duration-300 ease-out hover:border-[#285844]/40 hover:shadow-[0_18px_35px_rgba(40,88,68,0.16)] hover:[transform:perspective(900px)_rotateX(3deg)_rotateY(-2deg)_translateY(-5px)]">
+              <div>
+                <div className="w-10 h-10 rounded-xl bg-[#D9E5DC] text-[#285844] flex items-center justify-center mb-4">
+                  <Ticket className="w-5 h-5" />
+                </div>
+                <h3 className="font-display font-bold text-lg text-[#171717] mb-2">Pembayaran QRIS & Booking Pass</h3>
+                <p className="text-sm text-neutral-600 leading-relaxed mb-4">
+                  Terima pembayaran QRIS dengan unggah bukti transfer, pelepasan slot otomatis jika belum dibayar, dan tiket pass siap unduh (PNG/JPG).
+                </p>
+              </div>
+              <span className="text-xs font-mono text-neutral-400">Verifikasi QRIS & E-Ticket</span>
+            </div>
+
+            {/* Fitur H: Kasir Walk-in POS & Tim Capster */}
+            <div className="transform-gpu rounded-2xl border border-[#285844]/20 bg-gradient-to-br from-white via-[#F7F6F2] to-[#EBF2ED] p-6 flex flex-col justify-between shadow-[0_8px_18px_rgba(23,23,23,0.06)] transition-all duration-300 ease-out hover:border-[#285844]/40 hover:shadow-[0_18px_35px_rgba(40,88,68,0.16)] hover:[transform:perspective(900px)_rotateX(3deg)_rotateY(-2deg)_translateY(-5px)]">
+              <div>
+                <div className="w-10 h-10 rounded-xl bg-[#D9E5DC] text-[#285844] flex items-center justify-center mb-4">
+                  <Users className="w-5 h-5" />
+                </div>
+                <h3 className="font-display font-bold text-lg text-[#171717] mb-2">Kasir Walk-in POS & Tim Capster</h3>
+                <p className="text-sm text-neutral-600 leading-relaxed mb-4">
+                  Catat pelanggan yang datang langsung di studio lengkap dengan pilihan capster, sinkronisasi jadwal 2-arah, dan rekap komisi tim.
+                </p>
+              </div>
+              <span className="text-xs font-mono text-neutral-400">Sinkronisasi Kasir & Online</span>
+            </div>
+
+            {/* Fitur I: Plakat QR Code Siap Cetak */}
+            <div className="transform-gpu rounded-2xl border border-[#285844]/20 bg-gradient-to-br from-white via-[#F7F6F2] to-[#EBF2ED] p-6 flex flex-col justify-between shadow-[0_8px_18px_rgba(23,23,23,0.06)] transition-all duration-300 ease-out hover:border-[#285844]/40 hover:shadow-[0_18px_35px_rgba(40,88,68,0.16)] hover:[transform:perspective(900px)_rotateX(3deg)_rotateY(-2deg)_translateY(-5px)]">
+              <div>
+                <div className="w-10 h-10 rounded-xl bg-[#D9E5DC] text-[#285844] flex items-center justify-center mb-4">
+                  <QrCode className="w-5 h-5" />
+                </div>
+                <h3 className="font-display font-bold text-lg text-[#171717] mb-2">QR Code Meja Kasir</h3>
+                <p className="text-sm text-neutral-600 leading-relaxed mb-4">
+                  Unduh plakat QR Code profil barbershop dalam format PNG, JPG, atau PDF untuk ditempel di meja kasir dan cermin cukur.
+                </p>
+              </div>
+              <span className="text-xs font-mono text-neutral-400">Siap Cetak Resolusi Tinggi</span>
             </div>
 
           </div>
