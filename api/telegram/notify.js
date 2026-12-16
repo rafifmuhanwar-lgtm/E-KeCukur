@@ -26,17 +26,110 @@ export default async function handler(req, res) {
       message,
       chatId,
       type,
+      proofCategory,
       barberName,
       slug,
       email,
       phone,
       customerName,
+      bookingId,
       amount,
       bankName,
       accountNumber,
       accountHolder,
-      referenceId
+      referenceId,
+      imageBase64
     } = req.body || {};
+
+    // 0. Handle Upload Bukti Transfer QRIS langsung lewat /api/telegram/notify
+    if (type === 'SUBMIT_PROOF' || Boolean(imageBase64)) {
+      const targetRef = String(referenceId || bookingId || '').trim();
+      if (!targetRef) {
+        return res.status(400).json({
+          success: false,
+          message: 'Reference ID atau Booking ID wajib disertakan.'
+        });
+      }
+
+      if (typeof imageBase64 !== 'string' || !imageBase64.startsWith('data:image/')) {
+        return res.status(400).json({
+          success: false,
+          message: 'Format gambar bukti transfer tidak valid.'
+        });
+      }
+
+      const match = imageBase64.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      if (!match) {
+        return res.status(400).json({
+          success: false,
+          message: 'Data gambar base64 tidak valid.'
+        });
+      }
+
+      const mimeType = match[1];
+      const buffer = Buffer.from(match[2], 'base64');
+      if (buffer.length > 4.5 * 1024 * 1024) {
+        return res.status(413).json({
+          success: false,
+          message: 'Ukuran gambar terlalu besar (maks. 4MB).'
+        });
+      }
+
+      const ext = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg';
+      const nowWib = new Date().toLocaleTimeString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+      const categoryLabel = proofCategory || (type !== 'SUBMIT_PROOF' ? type : 'BOOKING');
+
+      const caption =
+        `🧾 <b>[BUKTI TRANSFER MANUAL]</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `• <b>Tipe:</b> ${escapeHtml(categoryLabel)}\n` +
+        `• <b>Nama:</b> ${escapeHtml(customerName || 'Pelanggan')}\n` +
+        `• <b>Nominal:</b> <b>Rp ${(Number(amount) || 0).toLocaleString('id-ID')}</b>\n` +
+        `• <b>Ref / ID:</b> <code>${escapeHtml(targetRef)}</code>\n` +
+        `• <b>Waktu Kirim:</b> ${nowWib} WIB\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `<i>Cek mutasi &amp; foto bukti di atas sebelum klik Verif Lunas:</i>`;
+
+      const safeCbRef = targetRef.slice(0, 50);
+      const form = new FormData();
+      form.append('chat_id', defaultGroupId);
+      form.append('photo', new Blob([buffer], { type: mimeType }), `bukti_${safeCbRef}.${ext}`);
+      form.append('caption', caption);
+      form.append('parse_mode', 'HTML');
+      form.append(
+        'reply_markup',
+        JSON.stringify({
+          inline_keyboard: [
+            [
+              { text: '✅ Verif Lunas', callback_data: `cb_verif:${safeCbRef}` },
+              { text: '🔍 Cek Detail', callback_data: `cb_order:${safeCbRef}` }
+            ]
+          ]
+        })
+      );
+
+      const tgRes = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+        method: 'POST',
+        body: form
+      });
+      const tgData = await tgRes.json();
+
+      if (!tgRes.ok || !tgData?.ok) {
+        return res.status(502).json({
+          success: false,
+          message: tgData?.description || 'Gagal mengirim bukti transfer ke Telegram admin.'
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: 'Bukti transfer berhasil dikirim ke admin untuk diverifikasi.'
+      });
+    }
 
     // 1. Keamanan Chat ID: Hanya izinkan pengiriman ke Group ID resmi atau ID Admin resmi
     const allowedChatIds = new Set([defaultGroupId, ...adminIds]);

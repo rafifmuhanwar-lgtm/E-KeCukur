@@ -7,7 +7,7 @@ async function compressProofImage(file) {
     const img = new Image();
     img.onload = () => {
       try {
-        const maxDim = 1080;
+        const maxDim = 960;
         let { naturalWidth: w, naturalHeight: h } = img;
         if (w > maxDim || h > maxDim) {
           const scale = maxDim / Math.max(w, h);
@@ -19,7 +19,7 @@ async function compressProofImage(file) {
         canvas.height = h;
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0, w, h);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
         URL.revokeObjectURL(objectUrl);
         resolve(dataUrl);
       } catch (err) {
@@ -87,13 +87,14 @@ export default function QrisProofUpload({
 
     try {
       const imageBase64 = await compressProofImage(file);
-      const res = await fetch('/api/telegram/submit-proof', {
+      const res = await fetch('/api/telegram/notify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          type: 'SUBMIT_PROOF',
+          proofCategory: type,
           referenceId,
           bookingId,
-          type,
           customerName,
           amount,
           imageBase64
@@ -102,7 +103,7 @@ export default function QrisProofUpload({
 
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json?.success) {
-        throw new Error(json?.message || 'Gagal mengirim bukti transfer.');
+        throw new Error(json?.message || json?.error || 'Gagal mengirim bukti transfer.');
       }
 
       setSent(true);
