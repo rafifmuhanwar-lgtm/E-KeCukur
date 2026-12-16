@@ -1,5 +1,13 @@
 // Relay screenshot bukti transfer QRIS langsung ke grup Telegram internal admin (tanpa menyimpan ke database/storage)
 
+export const config = {
+  api: {
+    bodyParser: {
+      sizeLimit: '6mb'
+    }
+  }
+};
+
 function escapeHtml(val) {
   return String(val ?? '')
     .replace(/&/g, '&amp;')

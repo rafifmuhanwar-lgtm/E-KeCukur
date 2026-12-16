@@ -250,6 +250,37 @@ export default async function handler(req, res) {
             })
             .eq('reference_id', qrisRow.reference_id);
 
+          // Kirim alert ke grup Telegram internal agar admin tahu ada transfer masuk telat (>15 menit)
+          const tgToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+          const tgGroupId = (process.env.TELEGRAM_GROUP_ID || '-1004385368403').trim();
+          if (tgToken && tgGroupId) {
+            const safeRef = String(qrisRow.reference_id || '').slice(0, 50);
+            fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                chat_id: tgGroupId,
+                parse_mode: 'HTML',
+                text:
+                  `⚠️ <b>[TRANSFER MASUK EXPIRED &gt; 15 MENIT]</b>\n` +
+                  `━━━━━━━━━━━━━━━━━━━\n` +
+                  `• <b>Pelanggan:</b> ${qrisRow.customer_name || 'Pelanggan'}\n` +
+                  `• <b>Nominal:</b> <b>Rp ${(Number(targetAmount) || 0).toLocaleString('id-ID')}</b>\n` +
+                  `• <b>Ref QRIS:</b> <code>${qrisRow.reference_id}</code>\n` +
+                  `━━━━━━━━━━━━━━━━━━━\n` +
+                  `<i>Tagihan sudah kedaluwarsa saat dana masuk. Klik Verif Lunas jika ingin konfirmasi manual:</i>`,
+                reply_markup: {
+                  inline_keyboard: [
+                    [
+                      { text: '✅ Verif Lunas Manual', callback_data: `cb_verif:${safeRef}` },
+                      { text: '🔍 Cek Detail', callback_data: `cb_order:${safeRef}` }
+                    ]
+                  ]
+                }
+              })
+            }).catch(() => {});
+          }
+
           return res.status(200).json({
             success: true,
             matched: false,

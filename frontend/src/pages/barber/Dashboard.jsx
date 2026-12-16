@@ -49,7 +49,7 @@ import {
   Banknote
 } from 'lucide-react';
 import { toPng, toJpeg } from 'html-to-image';
-import { useStore } from '../../store';
+import { useStore, isBookingVisibleInDashboard } from '../../store';
 import Logo from '../../components/Logo';
 import BarberBioLink from '../customer/BarberBioLink';
 import FreeMapPicker from '../../components/FreeMapPicker';
@@ -57,7 +57,7 @@ import QrisProofUpload from '../../components/QrisProofUpload';
 import { compressImage } from '../../lib/imageUploader';
 import { getAppDomain } from '../../lib/domain';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
-import { getDynamicQrisImageUrl, decodeQrisFromImageFile } from '../../lib/qrisPayment';
+import { createQrisPayment, getDynamicQrisImageUrl, decodeQrisFromImageFile } from '../../lib/qrisPayment';
 import {
   DEFAULT_HOME_SERVICE_CONFIG,
   SERVICE_MODES,
@@ -376,12 +376,17 @@ export default function BarberDashboard() {
     });
   }, [barber, bookings]);
 
-  // Daftar yang tampil di tab Reservasi: riwayat Selesai/Batal otomatis hilang setelah 24 jam (tetap tersimpan di Statistik)
+  // Daftar yang tampil di tab Reservasi: hanya booking yang sudah bayar / terkonfirmasi (bukan Batal/Expired/Belum Bayar),
+  // dan riwayat Selesai otomatis hilang setelah 24 jam (tetap tersimpan di Statistik)
   const visibleReservasiBookings = React.useMemo(() => {
     const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
-    const finishedStatuses = ['Selesai', 'COMPLETED', 'Batal', 'CANCELLED', 'EXPIRED'];
+    const finishedStatuses = ['Selesai', 'COMPLETED'];
 
     return barberBookings.filter((b) => {
+      if (!isBookingVisibleInDashboard(b)) {
+        return false;
+      }
+
       if (!finishedStatuses.includes(b.status)) {
         return true;
       }
@@ -401,7 +406,10 @@ export default function BarberDashboard() {
     });
   }, [barberBookings, nowTimestamp]);
 
-  const weeklyChartData = React.useMemo(() => computeWeeklyChartData(barberBookings), [barberBookings]);
+  const weeklyChartData = React.useMemo(
+    () => computeWeeklyChartData(barberBookings.filter(isBookingVisibleInDashboard)),
+    [barberBookings]
+  );
 
   // Finansial Terpadu (Layanan Booking + Tip Kopi)
   const paidBookings = React.useMemo(() => {
@@ -577,9 +585,9 @@ export default function BarberDashboard() {
     return Array.from(summaryMap.values()).sort((a, b) => b.total - a.total);
   }, [filteredTipsList]);
 
-  // Filtered Statistik & Finansial untuk Tab Statistik
+  // Filtered Statistik & Finansial untuk Tab Statistik (hanya transaksi yang sudah bayar/terkonfirmasi)
   const statsBookings = React.useMemo(() => {
-    return barberBookings.filter(b => isRecordInPeriod(b, statsFilterPeriod, nowTimestamp));
+    return barberBookings.filter((b) => isBookingVisibleInDashboard(b) && isRecordInPeriod(b, statsFilterPeriod, nowTimestamp));
   }, [barberBookings, statsFilterPeriod, nowTimestamp]);
 
   const statsPaidBookings = React.useMemo(() => {
@@ -815,38 +823,32 @@ export default function BarberDashboard() {
         return;
       }
 
-      // Alur QRIS E-Cukur (Auto-Verify via gateway platform)
+      // Alur QRIS E-Cukur (Utama via gateway /api; fallback QRIS dinamis jika dev lokal tanpa backend port 5000)
       const bookingId = res.booking.id;
       let qrisPayload = null;
 
       try {
-        const apiRes = await fetch('/api/payment/qris/create', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            type: 'BOOKING',
-            bookingId,
-            barberId: barber.id,
-            customerName: walkInForm.customerName.trim() || 'Pelanggan Walk-In',
-            amount: numericPrice
-          })
+        const qrisRes = await createQrisPayment({
+          type: 'BOOKING',
+          bookingId,
+          barberId: barber.id,
+          customerName: walkInForm.customerName.trim() || 'Pelanggan Walk-In',
+          amount: numericPrice
         });
-        if (apiRes.ok) {
-          const json = await apiRes.json();
-          if (json?.success && json.payment) {
-            qrisPayload = {
-              bookingId,
-              referenceId: json.payment.referenceId,
-              baseAmount: json.payment.baseAmount || numericPrice,
-              uniqueCode: json.payment.uniqueCode,
-              totalAmount: json.payment.totalAmount,
-              qrisImageUrl: json.payment.qrisImageUrl || json.payment.qrImageUrl || getDynamicQrisImageUrl(json.payment.totalAmount),
-              expiresAt: json.payment.expiresAt
-            };
-          }
+
+        if (qrisRes?.success && qrisRes?.payment) {
+          qrisPayload = {
+            bookingId,
+            referenceId: qrisRes.payment.referenceId,
+            baseAmount: qrisRes.payment.baseAmount || numericPrice,
+            uniqueCode: qrisRes.payment.uniqueCode,
+            totalAmount: qrisRes.payment.totalAmount,
+            qrisImageUrl: qrisRes.payment.qrisImageUrl || qrisRes.payment.qrImageUrl || getDynamicQrisImageUrl(qrisRes.payment.totalAmount),
+            expiresAt: qrisRes.payment.expiresAt
+          };
         }
       } catch {
-        // Fallback ke client-side QRIS insert jika /api tidak berjalan di dev lokal
+        // Abaikan jika /api lokal belum dijalankan, lanjut ke fallback QRIS dinamis
       }
 
       if (!qrisPayload) {
@@ -855,22 +857,6 @@ export default function BarberDashboard() {
         const refId = `ECK-WALKIN-${Date.now().toString(36).toUpperCase()}-${uniqueCode}`;
         const qrImg = getDynamicQrisImageUrl(totalAmount);
         const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
-
-        if (isSupabaseConfigured && supabase) {
-          await supabase.from('qris_payments').insert({
-            reference_id: refId,
-            type: 'BOOKING',
-            booking_id: bookingId,
-            barber_id: barber.id,
-            customer_name: walkInForm.customerName.trim() || 'Pelanggan Walk-In',
-            base_amount: numericPrice,
-            unique_code: uniqueCode,
-            total_amount: totalAmount,
-            qris_image_url: qrImg,
-            status: 'PENDING',
-            expires_at: expiresAt
-          });
-        }
 
         qrisPayload = {
           bookingId,
@@ -2699,7 +2685,7 @@ export default function BarberDashboard() {
               { id: 'profile', label: 'Profil & Bio', icon: User },
               { id: 'services', label: 'Menu Layanan', icon: Scissors, show: barber.features?.services !== false },
               { id: 'team', label: 'Tim Capster', icon: Users, show: barber.features?.team === true, badge: (barber.teamMembers || []).length },
-              { id: 'bookings', label: 'Reservasi', icon: Calendar, badge: barberBookings.filter(b => b.status === 'Menunggu').length, show: barber.features?.booking !== false },
+              { id: 'bookings', label: 'Reservasi', icon: Calendar, badge: barberBookings.filter(b => isBookingVisibleInDashboard(b) && ['Terkonfirmasi', 'Tiba di Lokasi', 'Sedang Dilayani'].includes(b.status)).length || null, show: barber.features?.booking !== false },
               { id: 'tipping', label: 'Tip', icon: Coffee, show: barber.features?.tipping !== false, badge: (recentTipsCount || 0) + (latestPendingWd || latestRejectedWd || latestCompletedWd ? 1 : 0) || null },
               { id: 'lookbook', label: 'Portofolio', icon: Eye, show: barber.features?.lookbook !== false },
               { id: 'links', label: 'Tautan', icon: Globe },
@@ -4311,7 +4297,7 @@ export default function BarberDashboard() {
           {/* ══════════════════════════════════════════ */}
                     {/* ══════════════════════════════════════════ */}
                     {/* ══════════════════════════════════════════ */}
-          {/* TAB: SAWER TIP DIGITAL (MODEL SAWERIA)     */}
+          {/* TAB: SAWER TIP DIGITAL     */}
           {/* ══════════════════════════════════════════ */}
           {activeTab === 'tipping' && (
             <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
@@ -4322,7 +4308,7 @@ export default function BarberDashboard() {
                   <div>
                     <h3 className="font-display font-bold text-base text-[#171717] flex items-center gap-2">
                       <Coffee className="w-5 h-5 text-amber-600" />
-                      <span>Pilihan Paket Sawer Tip (Model Saweria)</span>
+                      <span>Pilihan Paket Sawer Untuk Tip Anda</span>
                     </h3>
                     <p className="text-xs text-neutral-500 mt-0.5">
                       Kelola nominal cepat yang tampil di link bio kamu. Paling kecil mulai dari <strong>Rp 2.000</strong> dan bisa diaktifkan/dinonaktifkan kapan saja.

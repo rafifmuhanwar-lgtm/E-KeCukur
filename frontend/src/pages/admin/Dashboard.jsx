@@ -40,7 +40,7 @@ import {
 } from 'lucide-react';
 import SupabaseStudio from './SupabaseStudio';
 import VerifiedBadge from '../../components/VerifiedBadge';
-import { useStore } from '../../store';
+import { useStore, isBookingVisibleInDashboard } from '../../store';
 import { getAppDomain } from '../../lib/domain';
 import { supabase, isSupabaseConfigured } from '../../lib/supabase';
 import { getDynamicQrisImageUrl } from '../../lib/qrisPayment';
@@ -597,7 +597,7 @@ export default function AdminMasterDashboard() {
   // ─── 1. METRICS & AGGREGATIONS ───
   const metrics = useMemo(() => {
     const safeBarbers = Array.isArray(barbers) ? barbers.filter(Boolean) : [];
-    const safeBookings = Array.isArray(bookings) ? bookings.filter(Boolean) : [];
+    const safeBookings = (Array.isArray(bookings) ? bookings.filter(Boolean) : []).filter(isBookingVisibleInDashboard);
 
     const totalBarbers = safeBarbers.length;
     const freeBarbers = safeBarbers.filter((b) => (b?.plan || 'free') === 'free').length;
@@ -672,7 +672,7 @@ export default function AdminMasterDashboard() {
 
   // ─── FILTERED BOOKINGS ───
   const filteredBookings = useMemo(() => {
-    const safeBookings = Array.isArray(bookings) ? bookings.filter(Boolean) : [];
+    const safeBookings = (Array.isArray(bookings) ? bookings.filter(Boolean) : []).filter(isBookingVisibleInDashboard);
     return safeBookings.filter((b) => {
       const matchStatus = bookingStatusFilter === 'ALL' || b?.status === bookingStatusFilter;
       const matchPayment = bookingPaymentFilter === 'ALL' || (b?.paymentMethod || 'Tunai') === bookingPaymentFilter;
@@ -1450,13 +1450,14 @@ export default function AdminMasterDashboard() {
 
   // ─── EXPORT BOOKINGS TO CSV ───
   const handleExportBookingsCsv = () => {
-    if (bookings.length === 0) {
+    const exportList = Array.isArray(filteredBookings) ? filteredBookings : [];
+    if (exportList.length === 0) {
       showToast('Belum ada data reservasi untuk diekspor.');
       return;
     }
 
     const headers = ['ID Booking', 'Tanggal', 'Jam', 'Pelanggan', 'No HP', 'Barber', 'Layanan', 'Tarif (Rp)', 'Metode Bayar', 'Status Pembayaran', 'Status Booking'];
-    const rows = bookings.map(b => [
+    const rows = exportList.map(b => [
       `"${b.id || ''}"`,
       `"${b.date || ''}"`,
       `"${b.time || ''} WIB"`,
@@ -2013,7 +2014,7 @@ export default function AdminMasterDashboard() {
             { id: 'overview', label: 'Ringkasan Platform', icon: Activity },
             { id: 'database', label: 'Supabase Data Studio (CRUD)', icon: Database, highlight: true },
             { id: 'barbers', label: 'Daftar Barber', icon: Users, badge: barbers.length },
-            { id: 'bookings', label: 'Semua Booking Reservasi', icon: Calendar, badge: bookings.filter(b => b.status === 'Menunggu').length || null },
+            { id: 'bookings', label: 'Semua Booking Reservasi', icon: Calendar, badge: (Array.isArray(bookings) ? bookings.filter(isBookingVisibleInDashboard).length : 0) || null },
             { id: 'gateway', label: 'Pusat Payhook & QRIS', icon: Smartphone },
             { id: 'withdrawals', label: 'Pencairan Saldo Tip', icon: Landmark, badge: metrics.pendingWithdrawalsCount || null },
             { id: 'settings', label: 'Pengaturan Platform', icon: Sliders },

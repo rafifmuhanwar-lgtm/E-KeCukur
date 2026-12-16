@@ -25,6 +25,32 @@ export const dbToUiStatus = (dbStatus) => {
   }
 };
 
+/**
+ * Menentukan apakah booking layak tampil di Tab Reservasi Barber & Portal Admin:
+ * Hanya booking yang sudah bayar (PAID) atau terkonfirmasi/selesai, dan bukan Batal/Expired.
+ */
+export const isBookingVisibleInDashboard = (b) => {
+  if (!b) return false;
+  const status = String(b.status || '').trim();
+  const paymentStatus = String(b.paymentStatus || '').toUpperCase().trim();
+  if (['Batal', 'CANCELLED', 'EXPIRED', 'Kedaluwarsa'].includes(status)) {
+    return false;
+  }
+  return (
+    paymentStatus === 'PAID' ||
+    [
+      'Terkonfirmasi',
+      'CONFIRMED',
+      'Tiba di Lokasi',
+      'ARRIVED',
+      'Sedang Dilayani',
+      'IN_SERVICE',
+      'Selesai',
+      'COMPLETED'
+    ].includes(status)
+  );
+};
+
 export const uiToDbStatus = (uiStatus) => {
   switch (uiStatus) {
     case 'Terkonfirmasi':
@@ -794,6 +820,20 @@ export const useStore = create((set, get) => ({
         }
 
         set({ authUser: user });
+      }
+
+      if (typeof fetch === 'function') {
+        fetch('/api/telegram/notify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'NEW_BARBER',
+            barberName,
+            slug: cleanSlug,
+            email,
+            phone
+          })
+        }).catch(() => {});
       }
 
       return { 
@@ -2014,6 +2054,22 @@ export const useStore = create((set, get) => ({
         })
       }).catch(() => {});
     } catch {}
+
+    if (typeof fetch === 'function') {
+      fetch('/api/telegram/notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'WITHDRAWAL',
+          barberName: targetBarber?.name || 'Barber E-CUKUR',
+          amount,
+          bankName: newWithdrawal.bankName,
+          accountNumber: newWithdrawal.accountNumber,
+          accountHolder: newWithdrawal.accountHolder,
+          referenceId: newWithdrawal.id
+        })
+      }).catch(() => {});
+    }
 
     return result;
   }

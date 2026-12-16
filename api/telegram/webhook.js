@@ -649,7 +649,7 @@ async function verifyPaymentDirect(supabase, idQuery, adminId) {
   try {
     const { data: qrisMatches } = await supabase
       .from('qris_payments')
-      .select('reference_id, total_amount, status, type, booking_id')
+      .select('id, reference_id, total_amount, base_amount, status, type, booking_id, barber_id, customer_name')
       .ilike('reference_id', `%${q}%`)
       .order('created_at', { ascending: false })
       .limit(1);
@@ -660,21 +660,89 @@ async function verifyPaymentDirect(supabase, idQuery, adminId) {
         return `ℹ️ Tagihan <code>${escapeHtml(target.reference_id)}</code> sudah berstatus <b>PAID</b> sebelumnya.`;
       }
 
-      const { error: rpcErr } = await supabase.rpc('process_qris_payment_webhook', {
-        p_reference_id: target.reference_id,
-        p_webhook_payload: { verified_by: 'telegram_admin', admin_id: adminId || 'admin' }
-      });
+      const paidAtIso = new Date().toISOString();
+      const { error: qrisUpdErr } = await supabase
+        .from('qris_payments')
+        .update({
+          status: 'PAID',
+          paid_at: paidAtIso,
+          raw_notification: JSON.stringify({ verified_by: 'telegram_admin', admin_id: adminId || 'admin', verified_at: paidAtIso })
+        })
+        .eq('reference_id', target.reference_id);
+      if (qrisUpdErr) throw qrisUpdErr;
 
-      if (rpcErr) {
+      // 1. Jika pembayaran BOOKING, konfirmasi booking
+      if (target.booking_id) {
         await supabase
-          .from('qris_payments')
-          .update({ status: 'PAID', paid_at: new Date().toISOString() })
-          .eq('reference_id', target.reference_id);
-        if (target.booking_id) {
+          .from('bookings')
+          .update({
+            payment_status: 'PAID',
+            booking_status: 'CONFIRMED',
+            updated_at: paidAtIso
+          })
+          .eq('id', target.booking_id);
+      }
+
+      // 2. Jika pembayaran TIP, tambahkan ke saldo & riwayat tip barber
+      if (target.type === 'TIP' && target.barber_id) {
+        const { data: barberRow } = await supabase
+          .from('barbers')
+          .select('id, tip_balance, tips_history')
+          .eq('id', target.barber_id)
+          .maybeSingle();
+
+        if (barberRow) {
+          const tipAmount = Number(target.base_amount || target.total_amount) || 0;
+          const tipItem = {
+            id: `tip-${target.id || target.reference_id}`,
+            date: paidAtIso,
+            customerName: target.customer_name || 'Pelanggan Setia',
+            amount: tipAmount,
+            coffeeLabel: 'Kopi',
+            message: 'Tip masuk via Verifikasi Admin Telegram',
+            method: 'Payment Gateway QRIS'
+          };
+          const prevHistory = Array.isArray(barberRow.tips_history) ? barberRow.tips_history : [];
           await supabase
-            .from('bookings')
-            .update({ payment_status: 'PAID', booking_status: 'CONFIRMED', updated_at: new Date().toISOString() })
-            .eq('id', target.booking_id);
+            .from('barbers')
+            .update({
+              tip_balance: (Number(barberRow.tip_balance) || 0) + tipAmount,
+              tips_history: [tipItem, ...prevHistory]
+            })
+            .eq('id', barberRow.id);
+        }
+      }
+
+      // 3. Jika pembayaran PLAN_* (Upgrade Paket Barber)
+      if (typeof target.type === 'string' && target.type.startsWith('PLAN_') && target.barber_id) {
+        const parts = target.type.split('_');
+        const targetPlan = (parts[1] || 'capster').toLowerCase();
+        const monthsMatch = target.type.match(/_(\d+)M$/);
+        const durationMonths = monthsMatch ? parseInt(monthsMatch[1], 10) : 1;
+
+        const { data: currentB } = await supabase
+          .from('barbers')
+          .select('id, plan_expires_at, features')
+          .eq('id', target.barber_id)
+          .maybeSingle();
+
+        if (currentB) {
+          const currentExp = currentB.plan_expires_at || currentB.features?.planExpiresAt;
+          const baseDate = currentExp && new Date(currentExp) > new Date() ? new Date(currentExp) : new Date();
+          baseDate.setDate(baseDate.getDate() + durationMonths * 30);
+          const newExpiresAt = baseDate.toISOString();
+
+          await supabase
+            .from('barbers')
+            .update({
+              plan: targetPlan,
+              plan_expires_at: newExpiresAt,
+              features: {
+                ...(currentB.features || {}),
+                planExpiresAt: newExpiresAt
+              }
+            })
+            .eq('id', currentB.id);
         }
       }
 
