@@ -1399,7 +1399,7 @@ export const useStore = create((set, get) => ({
   },
 
   // ─── BATALKAN BOOKING UNPAID (SAAT MODAL QRIS DITUTUP / DIBATALKAN PELANGGAN) ───
-  cancelPendingBooking: async (bookingId, ticketToken) => {
+  cancelPendingBooking: async (bookingId, ticketToken, meta = {}) => {
     if (!bookingId) return { success: false };
     if (isSupabaseConfigured && ticketToken) {
       try {
@@ -1410,6 +1410,22 @@ export const useStore = create((set, get) => ({
       } catch (err) {
         console.warn('cancel_pending_guest_booking notice:', err?.message);
       }
+    }
+
+    if (typeof fetch === 'function') {
+      fetch('/api/telegram/notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'QRIS_CANCELLED',
+          bookingId,
+          referenceId: meta?.referenceId || bookingId,
+          customerName: meta?.customerName || 'Pelanggan',
+          barberName: meta?.barberName || '',
+          amount: meta?.amount || 0,
+          reason: meta?.reason || 'Pelanggan membatalkan sebelum bayar'
+        })
+      }).catch(() => {});
     }
 
     set((state) => ({

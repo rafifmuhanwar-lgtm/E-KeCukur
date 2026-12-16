@@ -776,6 +776,21 @@ export default function BarberDashboard() {
       } catch {
         // ignore cancellation cleanup error
       }
+      if (typeof fetch === 'function') {
+        fetch('/api/telegram/notify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'QRIS_CANCELLED',
+            bookingId: walkInQrisData.bookingId,
+            referenceId: walkInQrisData.referenceId || walkInQrisData.bookingId,
+            customerName: walkInForm.customerName.trim() || 'Pelanggan Walk-In',
+            barberName: barber?.name || '',
+            amount: walkInQrisData.totalAmount || 0,
+            reason: 'QRIS Walk-In dibatalkan kasir sebelum dibayar'
+          })
+        }).catch(() => {});
+      }
     }
     setIsWalkInModalOpen(false);
     setWalkInQrisData(null);
@@ -1179,6 +1194,24 @@ export default function BarberDashboard() {
       Selesai: `Booking ${shortCode} selesai & capster kembali Free!`,
       Batal: `Booking ${shortCode} dibatalkan.`
     };
+
+    if (nextUiStatus === 'Batal' && String(booking.paymentStatus || '').toUpperCase() === 'PAID') {
+      fetch('/api/telegram/notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'BOOKING_REFUND_ALERT',
+          bookingId: booking.id,
+          customerName: booking.customerName || 'Pelanggan',
+          barberName: barber?.name || booking.barberName || '',
+          serviceName: booking.serviceName || '',
+          date: booking.date || '',
+          time: booking.time || '',
+          amount: booking.price || 0
+        })
+      }).catch(() => {});
+    }
+
     showToast(labelMap[nextUiStatus] || `Status booking ${shortCode} diperbarui.`);
   };
 

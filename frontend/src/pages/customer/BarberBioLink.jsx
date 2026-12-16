@@ -982,12 +982,41 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
     }
   };
 
-  const handleCancelPendingQris = async () => {
+  const handleCancelPendingQris = async (reason = 'Pelanggan menutup modal QRIS sebelum membayar') => {
     if (bookingStep === 'qris' && bookingQrisData?.bookingId && bookingQrisData?.ticketToken) {
-      await cancelPendingBooking(bookingQrisData.bookingId, bookingQrisData.ticketToken);
+      await cancelPendingBooking(bookingQrisData.bookingId, bookingQrisData.ticketToken, {
+        referenceId: bookingQrisData.referenceId,
+        customerName: customerName.trim() || 'Pelanggan',
+        barberName: barber?.name || '',
+        amount: bookingQrisData.totalAmount || 0,
+        reason
+      });
       setAvailabilityRefreshTick((t) => t + 1);
     }
   };
+
+  // Kirim notif Telegram jika pelanggan menutup tab/keluar saat sedang di layar QRIS (kabur)
+  useEffect(() => {
+    if (!isBookingOpen || bookingStep !== 'qris' || !bookingQrisData?.bookingId) return undefined;
+    const handlePageHide = () => {
+      try {
+        const payload = JSON.stringify({
+          type: 'QRIS_CANCELLED',
+          bookingId: bookingQrisData.bookingId,
+          referenceId: bookingQrisData.referenceId || bookingQrisData.bookingId,
+          customerName: customerName.trim() || 'Pelanggan',
+          barberName: barber?.name || '',
+          amount: bookingQrisData.totalAmount || 0,
+          reason: 'Pelanggan menutup tab / keluar sebelum membayar (kabur)'
+        });
+        if (navigator.sendBeacon) {
+          navigator.sendBeacon('/api/telegram/notify', new Blob([payload], { type: 'application/json' }));
+        }
+      } catch {}
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => window.removeEventListener('pagehide', handlePageHide);
+  }, [isBookingOpen, bookingStep, bookingQrisData, customerName, barber?.name]);
 
   const handleCloseBookingModal = async () => {
     await handleCancelPendingQris();

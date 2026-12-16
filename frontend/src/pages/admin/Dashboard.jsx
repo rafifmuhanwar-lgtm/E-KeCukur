@@ -1281,6 +1281,16 @@ export default function AdminMasterDashboard() {
         }, { onConflict: 'email' });
       }
 
+      fetch('/api/telegram/notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'MAINTENANCE_TOGGLE',
+          isMaintenanceActive,
+          maintenanceMessage: maintenanceMessage.trim()
+        })
+      }).catch(() => {});
+
       showToast('Seluruh pengaturan platform & kebijakan sistem berhasil disimpan dan aktif ke semua perangkat!');
     } catch (err) {
       showToast('Gagal menyimpan: ' + err.message);
@@ -1349,6 +1359,18 @@ export default function AdminMasterDashboard() {
       });
 
       await updateBarber(targetBarber.id, { withdrawalsHistory: updatedWds });
+      fetch('/api/telegram/notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'WITHDRAWAL_STATUS',
+          status: 'Lunas',
+          barberName: withdrawalItem.barberName,
+          amount: withdrawalItem.amount,
+          bankName: withdrawalItem.bankName,
+          accountNumber: withdrawalItem.accountNumber
+        })
+      }).catch(() => {});
       showToast(`Dana ${formatRupiah(withdrawalItem.amount)} untuk ${withdrawalItem.barberName} berhasil ditandai sudah ditransfer!`);
       if (typeof fetchBarbersFromSupabase === 'function') {
         await fetchBarbersFromSupabase();
@@ -1393,6 +1415,19 @@ export default function AdminMasterDashboard() {
         withdrawalsHistory: updatedWds,
         tipBalance: refundedBal 
       });
+      fetch('/api/telegram/notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'WITHDRAWAL_STATUS',
+          status: 'Ditolak',
+          barberName: withdrawalItem.barberName,
+          amount: withdrawalItem.amount,
+          bankName: withdrawalItem.bankName,
+          accountNumber: withdrawalItem.accountNumber,
+          reason: cleanReason
+        })
+      }).catch(() => {});
       showToast(`Penarikan dana untuk ${withdrawalItem.barberName} ditolak dan saldo ${formatRupiah(withdrawalItem.amount)} dikembalikan.`);
       if (typeof fetchBarbersFromSupabase === 'function') {
         await fetchBarbersFromSupabase();

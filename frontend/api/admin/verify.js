@@ -85,6 +85,26 @@ export default async function handler(req, res) {
     if (attemptData.count >= 5) {
       attemptData.lockedUntil = now + 15 * 60 * 1000;
       failedAttemptsMap.set(ip, attemptData);
+
+      const tgToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+      const tgGroupId = (process.env.TELEGRAM_GROUP_ID || '-1004385368403').trim();
+      if (tgToken && tgGroupId) {
+        fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: tgGroupId,
+            parse_mode: 'HTML',
+            text:
+              `🚨 <b>[KEAMANAN: LOGIN ADMIN TERKUNCI]</b>\n` +
+              `━━━━━━━━━━━━━━━━━━━\n` +
+              `• <b>Alasan:</b> 5x percobaan PIN/Passkey salah\n` +
+              `• <b>IP:</b> <code>${String(ip || 'unknown').slice(0, 45)}</code>\n` +
+              `• <b>Durasi Blokir:</b> 15 Menit`
+          })
+        }).catch(() => {});
+      }
+
       return res.status(429).json({
         success: false,
         error: '5x Percobaan salah! Akses ditangguhkan selama 15 menit.',

@@ -33,6 +33,14 @@ export default async function handler(req, res) {
       phone,
       customerName,
       bookingId,
+      serviceName,
+      bookingMode,
+      date,
+      time,
+      reason,
+      status,
+      isMaintenanceActive,
+      maintenanceMessage,
       amount,
       bankName,
       accountNumber,
@@ -260,6 +268,67 @@ export default async function handler(req, res) {
           ]
         };
       }
+    } else if (type === 'QRIS_CREATED') {
+      const cleanAmt = Number(amount) || 0;
+      textToSend =
+        `🧾 <b>[TAGIHAN QRIS DIBUAT]</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `• <b>Tipe:</b> ${escapeHtml(proofCategory || 'BOOKING')}${bookingMode ? ` (${escapeHtml(bookingMode)})` : ''}\n` +
+        `• <b>Pelanggan:</b> ${escapeHtml(customerName || 'Pelanggan')}\n` +
+        (barberName ? `• <b>Barber:</b> ${escapeHtml(barberName)}\n` : '') +
+        (serviceName ? `• <b>Layanan:</b> ${escapeHtml(serviceName)}\n` : '') +
+        `• <b>Total Tagihan:</b> <b>Rp ${cleanAmt.toLocaleString('id-ID')}</b>\n` +
+        `• <b>Ref QRIS:</b> <code>${escapeHtml(referenceId || 'N/A')}</code>\n` +
+        `• <b>Waktu:</b> ${nowStr} WIB\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `<i>Menunggu pembayaran pelanggan (berlaku 15 menit).</i>`;
+    } else if (type === 'QRIS_CANCELLED') {
+      const cleanAmt = Number(amount) || 0;
+      textToSend =
+        `🚫 <b>[QRIS DIBATALKAN / KABUR]</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `• <b>Pelanggan:</b> ${escapeHtml(customerName || 'Pelanggan')}\n` +
+        (barberName ? `• <b>Barber:</b> ${escapeHtml(barberName)}\n` : '') +
+        (cleanAmt > 0 ? `• <b>Nominal:</b> Rp ${cleanAmt.toLocaleString('id-ID')}\n` : '') +
+        `• <b>Ref / ID:</b> <code>${escapeHtml(referenceId || bookingId || 'N/A')}</code>\n` +
+        `• <b>Keterangan:</b> ${escapeHtml(reason || 'Pelanggan membatalkan sebelum bayar')}\n` +
+        `• <b>Waktu:</b> ${nowStr} WIB\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `<i>Slot jadwal otomatis dilepas kembali.</i>`;
+    } else if (type === 'WITHDRAWAL_STATUS') {
+      const cleanAmt = Number(amount) || 0;
+      const isSuccess = String(status || '').toLowerCase() === 'lunas';
+      textToSend =
+        `${isSuccess ? '✅' : '❌'} <b>[AUDIT WITHDRAW: ${isSuccess ? 'LUNAS DITRANSFER' : 'DITOLAK'}]</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `• <b>Barber:</b> ${escapeHtml(barberName || '-')}\n` +
+        `• <b>Nominal:</b> <b>Rp ${cleanAmt.toLocaleString('id-ID')}</b>\n` +
+        `• <b>Rekening:</b> ${escapeHtml(bankName || '')} ${escapeHtml(accountNumber || '')}\n` +
+        (!isSuccess && reason ? `• <b>Alasan Tolak:</b> ${escapeHtml(reason)}\n` : '') +
+        `• <b>Waktu:</b> ${nowStr} WIB\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `<i>Tercatat di log audit keuangan Portal Admin.</i>`;
+    } else if (type === 'BOOKING_REFUND_ALERT') {
+      const cleanAmt = Number(amount) || 0;
+      textToSend =
+        `🚨 <b>[ALERT REFUND: BOOKING PAID DIBATALKAN]</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `• <b>Pelanggan:</b> ${escapeHtml(customerName || '-')}\n` +
+        `• <b>Barber:</b> ${escapeHtml(barberName || '-')}\n` +
+        `• <b>Layanan:</b> ${escapeHtml(serviceName || '-')}\n` +
+        `• <b>Jadwal:</b> ${escapeHtml(date || '-')} • ${escapeHtml(time || '-')} WIB\n` +
+        `• <b>Nominal Lunas:</b> <b>Rp ${cleanAmt.toLocaleString('id-ID')}</b>\n` +
+        `• <b>ID Booking:</b> <code>${escapeHtml(bookingId || 'N/A')}</code>\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `<i>Booking ini sudah berstatus PAID lalu dibatalkan. Harap koordinasi refund dana!</i>`;
+    } else if (type === 'MAINTENANCE_TOGGLE') {
+      textToSend =
+        `🛠️ <b>[STATUS SISTEM: ${isMaintenanceActive ? 'MAINTENANCE AKTIF' : 'OPERASIONAL NORMAL'}]</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `• <b>Status Booking Publik:</b> ${isMaintenanceActive ? '🔒 Terkunci Sementara' : '🟢 Dibuka Normal'}\n` +
+        (isMaintenanceActive && maintenanceMessage ? `• <b>Pesan:</b> ${escapeHtml(maintenanceMessage)}\n` : '') +
+        `• <b>Waktu:</b> ${nowStr} WIB\n` +
+        `━━━━━━━━━━━━━━━━━━━`;
     } else if (message && typeof message === 'string') {
       // Jika pesan custom dikirim, wajibkan API Key internal untuk mencegah pembajakan pesan
       const authHeader = req.headers['x-api-key'] || req.headers.authorization;

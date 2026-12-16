@@ -368,6 +368,28 @@ export default async function handler(req, res) {
     if (matched && matchDetails) {
       // Trigger notifikasi instan ke Grup Telegram
       sendTelegramPaymentNotification(matchDetails, targetAmount).catch(() => {});
+    } else if (!matched) {
+      // Alert mutasi QRIS masuk yang tidak cocok dengan tagihan PENDING mana pun
+      const tgToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+      const tgGroupId = (process.env.TELEGRAM_GROUP_ID || '-1004385368403').trim();
+      if (tgToken && tgGroupId) {
+        const rawPreview = String(rawText || JSON.stringify(payload || {})).slice(0, 220).replace(/[<>&]/g, '');
+        fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: tgGroupId,
+            parse_mode: 'HTML',
+            text:
+              `⚠️ <b>[MUTASI QRIS TIDAK COCOK]</b>\n` +
+              `━━━━━━━━━━━━━━━━━━━\n` +
+              `• <b>Nominal Masuk:</b> <b>Rp ${(Number(targetAmount) || 0).toLocaleString('id-ID')}</b>\n` +
+              `• <b>Info Mutasi:</b> <code>${rawPreview}</code>\n` +
+              `━━━━━━━━━━━━━━━━━━━\n` +
+              `<i>Tidak ada tagihan PENDING yang cocok dengan nominal ini. Cek manual jika perlu.</i>`
+          })
+        }).catch(() => {});
+      }
     }
 
     return res.status(200).json({

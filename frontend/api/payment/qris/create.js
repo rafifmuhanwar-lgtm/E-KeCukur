@@ -187,6 +187,31 @@ export default async function handler(req, res) {
       return res.status(503).json({ success: false, message: 'Slot nominal QRIS sedang penuh. Coba lagi sebentar.' });
     }
 
+    // Kirim notifikasi transaksi QRIS masuk ke Telegram Admin (non-blocking)
+    const tgToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    const tgGroupId = (process.env.TELEGRAM_GROUP_ID || '-1004385368403').trim();
+    if (tgToken && tgGroupId) {
+      const nowWib = new Date().toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' });
+      fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: tgGroupId,
+          parse_mode: 'HTML',
+          text:
+            `🧾 <b>[TAGIHAN QRIS DIBUAT]</b>\n` +
+            `━━━━━━━━━━━━━━━━━━━\n` +
+            `• <b>Tipe:</b> ${paymentType}\n` +
+            `• <b>Pelanggan:</b> ${String(customerName || 'Pelanggan').replace(/[<>&]/g, '')}\n` +
+            `• <b>Total Tagihan:</b> <b>Rp ${totalAmount.toLocaleString('id-ID')}</b>\n` +
+            `• <b>Ref QRIS:</b> <code>${referenceId}</code>\n` +
+            `• <b>Waktu:</b> ${nowWib} WIB\n` +
+            `━━━━━━━━━━━━━━━━━━━\n` +
+            `<i>Menunggu pembayaran pelanggan (berlaku 15 menit).</i>`
+        })
+      }).catch(() => {});
+    }
+
     return res.status(200).json({ success: true, payment });
   } catch (err) {
     console.error('QRIS payment creation failed:', err);
