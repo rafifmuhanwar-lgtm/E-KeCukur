@@ -1,39 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { UploadCloud, CheckCircle2, RefreshCw, AlertCircle } from 'lucide-react';
-
-async function compressProofImage(file) {
-  return new Promise((resolve, reject) => {
-    const objectUrl = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const maxDim = 960;
-        let { naturalWidth: w, naturalHeight: h } = img;
-        if (w > maxDim || h > maxDim) {
-          const scale = maxDim / Math.max(w, h);
-          w = Math.round(w * scale);
-          h = Math.round(h * scale);
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, w, h);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
-        URL.revokeObjectURL(objectUrl);
-        resolve(dataUrl);
-      } catch (err) {
-        URL.revokeObjectURL(objectUrl);
-        reject(err);
-      }
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      reject(new Error('Gambar tidak dapat dibaca.'));
-    };
-    img.src = objectUrl;
-  });
-}
+import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { compressImage } from '../lib/imageUploader';
 
 export default function QrisProofUpload({
   referenceId,
@@ -86,7 +54,39 @@ export default function QrisProofUpload({
     setNotice('');
 
     try {
-      const imageBase64 = await compressProofImage(file);
+      // 1. Kompres gambar sekecil mungkin (maks 720px, JPEG quality 0.55 -> ~30-70 KB) namun tetap terbaca jelas
+      const compressed = await compressImage(file, {
+        maxDimension: 720,
+        quality: 0.55,
+        cropSquare: false,
+        format: 'image/jpeg'
+      });
+
+      // 2. Coba upload ke Supabase Storage terlebih dahulu (bucket 'avatars' folder 'proofs/')
+      let proofUrl = null;
+      if (isSupabaseConfigured && supabase && compressed?.blob) {
+        try {
+          const cleanRef = String(referenceId || bookingId || 'proof').replace(/[^a-zA-Z0-9_-]/g, '');
+          const filePath = `proofs/proof-${cleanRef}-${Date.now()}.jpg`;
+          const { data: upData, error: upErr } = await supabase.storage
+            .from('avatars')
+            .upload(filePath, compressed.blob, {
+              contentType: 'image/jpeg',
+              upsert: true
+            });
+
+          if (!upErr && upData) {
+            const { data: pubData } = supabase.storage.from('avatars').getPublicUrl(filePath);
+            if (pubData?.publicUrl) {
+              proofUrl = pubData.publicUrl;
+            }
+          }
+        } catch {
+          // Lanjut fallback base64 super-kompres jika Storage RLS menolak anon
+        }
+      }
+
+      // 3. Kirim notifikasi ke Telegram Admin (via proofUrl jika berhasil masuk Storage, atau dataUrl super-kompres)
       const res = await fetch('/api/telegram/notify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -97,7 +97,8 @@ export default function QrisProofUpload({
           bookingId,
           customerName,
           amount,
-          imageBase64
+          proofUrl,
+          imageBase64: proofUrl ? undefined : compressed.dataUrl
         })
       });
 

@@ -38,11 +38,12 @@ export default async function handler(req, res) {
       accountNumber,
       accountHolder,
       referenceId,
+      proofUrl,
       imageBase64
     } = req.body || {};
 
     // 0. Handle Upload Bukti Transfer QRIS langsung lewat /api/telegram/notify
-    if (type === 'SUBMIT_PROOF' || Boolean(imageBase64)) {
+    if (type === 'SUBMIT_PROOF' || Boolean(proofUrl) || Boolean(imageBase64)) {
       const targetRef = String(referenceId || bookingId || '').trim();
       if (!targetRef) {
         return res.status(400).json({
@@ -51,6 +52,81 @@ export default async function handler(req, res) {
         });
       }
 
+      const nowWib = new Date().toLocaleTimeString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+      const categoryLabel = proofCategory || (type !== 'SUBMIT_PROOF' ? type : 'BOOKING');
+
+      const caption =
+        `🧾 <b>[BUKTI TRANSFER MANUAL]</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `• <b>Tipe:</b> ${escapeHtml(categoryLabel)}\n` +
+        `• <b>Nama:</b> ${escapeHtml(customerName || 'Pelanggan')}\n` +
+        `• <b>Nominal:</b> <b>Rp ${(Number(amount) || 0).toLocaleString('id-ID')}</b>\n` +
+        `• <b>Ref / ID:</b> <code>${escapeHtml(targetRef)}</code>\n` +
+        `• <b>Waktu Kirim:</b> ${nowWib} WIB\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `<i>Cek mutasi &amp; foto bukti di atas sebelum klik Verif Lunas:</i>`;
+
+      const safeCbRef = targetRef.slice(0, 50);
+      const replyMarkupObj = {
+        inline_keyboard: [
+          [
+            { text: '✅ Verif Lunas', callback_data: `cb_verif:${safeCbRef}` },
+            { text: '🔍 Cek Detail', callback_data: `cb_order:${safeCbRef}` }
+          ]
+        ]
+      };
+
+      // Mode A: Jika gambar sudah tersimpan di Supabase Storage (ringan & cepat)
+      if (proofUrl && typeof proofUrl === 'string' && /^https?:\/\//i.test(proofUrl)) {
+        const tgRes = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: defaultGroupId,
+            photo: proofUrl,
+            caption,
+            parse_mode: 'HTML',
+            reply_markup: replyMarkupObj
+          })
+        });
+        const tgData = await tgRes.json().catch(() => ({}));
+
+        if (tgRes.ok && tgData?.ok) {
+          return res.status(200).json({
+            success: true,
+            message: 'Bukti transfer berhasil disimpan & dikirim ke admin.'
+          });
+        }
+
+        // Fallback jika Telegram tidak bisa fetch URL langsung: kirim link foto via sendMessage
+        const fallbackRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: defaultGroupId,
+            text: `${caption}\n\n🔗 <a href="${escapeHtml(proofUrl)}">Lihat Foto Bukti Transfer</a>`,
+            parse_mode: 'HTML',
+            reply_markup: replyMarkupObj
+          })
+        });
+        const fallbackData = await fallbackRes.json().catch(() => ({}));
+        if (!fallbackRes.ok || !fallbackData?.ok) {
+          return res.status(502).json({
+            success: false,
+            message: fallbackData?.description || tgData?.description || 'Gagal mengirim bukti transfer ke Telegram admin.'
+          });
+        }
+        return res.status(200).json({
+          success: true,
+          message: 'Bukti transfer berhasil disimpan & dikirim ke admin.'
+        });
+      }
+
+      // Mode B: Fallback Base64 super-kompres
       if (typeof imageBase64 !== 'string' || !imageBase64.startsWith('data:image/')) {
         return res.status(400).json({
           success: false,
@@ -76,41 +152,12 @@ export default async function handler(req, res) {
       }
 
       const ext = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg';
-      const nowWib = new Date().toLocaleTimeString('id-ID', {
-        timeZone: 'Asia/Jakarta',
-        hour: '2-digit',
-        minute: '2-digit'
-      });
-      const categoryLabel = proofCategory || (type !== 'SUBMIT_PROOF' ? type : 'BOOKING');
-
-      const caption =
-        `🧾 <b>[BUKTI TRANSFER MANUAL]</b>\n` +
-        `━━━━━━━━━━━━━━━━━━━\n` +
-        `• <b>Tipe:</b> ${escapeHtml(categoryLabel)}\n` +
-        `• <b>Nama:</b> ${escapeHtml(customerName || 'Pelanggan')}\n` +
-        `• <b>Nominal:</b> <b>Rp ${(Number(amount) || 0).toLocaleString('id-ID')}</b>\n` +
-        `• <b>Ref / ID:</b> <code>${escapeHtml(targetRef)}</code>\n` +
-        `• <b>Waktu Kirim:</b> ${nowWib} WIB\n` +
-        `━━━━━━━━━━━━━━━━━━━\n` +
-        `<i>Cek mutasi &amp; foto bukti di atas sebelum klik Verif Lunas:</i>`;
-
-      const safeCbRef = targetRef.slice(0, 50);
       const form = new FormData();
       form.append('chat_id', defaultGroupId);
       form.append('photo', new Blob([buffer], { type: mimeType }), `bukti_${safeCbRef}.${ext}`);
       form.append('caption', caption);
       form.append('parse_mode', 'HTML');
-      form.append(
-        'reply_markup',
-        JSON.stringify({
-          inline_keyboard: [
-            [
-              { text: '✅ Verif Lunas', callback_data: `cb_verif:${safeCbRef}` },
-              { text: '🔍 Cek Detail', callback_data: `cb_order:${safeCbRef}` }
-            ]
-          ]
-        })
-      );
+      form.append('reply_markup', JSON.stringify(replyMarkupObj));
 
       const tgRes = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
         method: 'POST',
