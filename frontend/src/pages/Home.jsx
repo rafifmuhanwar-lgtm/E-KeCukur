@@ -1572,7 +1572,6 @@ export default function Home() {
             <ul className="space-y-1.5 text-neutral-300">
               <li><a href="/login" className="hover:text-white transition-colors">Masuk ke Akun Barber</a></li>
               <li><a href="/register" className="hover:text-white transition-colors">Daftar Akun Barber</a></li>
-              <li><a href="/admin" className="hover:text-white transition-colors">Portal SuperAdmin</a></li>
             </ul>
           </div>
 
