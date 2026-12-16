@@ -31,18 +31,32 @@ function makeSupabaseClient() {
   });
 }
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function formatRupiah(amount) {
+  return `Rp ${(Number(amount) || 0).toLocaleString('id-ID')}`;
+}
+
 const inlineKeyboardMain = {
   inline_keyboard: [
     [
-      { text: '📊 Transaksi Hari Ini', callback_data: 'cb_today' },
-      { text: '⏳ Antrean Pending', callback_data: 'cb_pending' }
+      { text: '📊 Ringkasan', callback_data: 'cb_ringkasan' },
+      { text: '💰 Omset', callback_data: 'cb_omset' }
     ],
     [
-      { text: '📜 10 Transaksi Baru', callback_data: 'cb_transactions' },
-      { text: '💸 Penarikan Saldo', callback_data: 'cb_withdrawals' }
+      { text: '💈 Barber', callback_data: 'cb_barber' },
+      { text: '⏳ Pending', callback_data: 'cb_pending' }
     ],
     [
-      { text: '🔄 Cek Status Server', callback_data: 'cb_status' },
+      { text: '💸 Withdraw', callback_data: 'cb_withdrawals' },
+      { text: '🏓 Ping Server', callback_data: 'cb_status' }
+    ],
+    [
       { text: '🌐 Dashboard Admin', url: 'https://ecukur.biz.id/admin/dashboard' }
     ]
   ]
@@ -324,12 +338,15 @@ async function searchCustomerText(supabase, keyword) {
 
 async function getStatusText(supabase) {
   let supabaseStatus = 'DISCONNECTED';
+  let latencyMs = '-';
   if (supabase) {
+    const started = Date.now();
     try {
       const { error } = await supabase
         .from('qris_payments')
         .select('reference_id', { head: true, count: 'exact' })
         .limit(1);
+      latencyMs = `${Date.now() - started}ms`;
       supabaseStatus = error ? 'ERROR' : 'CONNECTED';
     } catch {
       supabaseStatus = 'ERROR';
@@ -338,15 +355,436 @@ async function getStatusText(supabase) {
 
   const groupId = getGroupId();
   return (
-    `📊 <b>STATUS SISTEM E-CUKUR</b>\n` +
+    `🏓 <b>STATUS SERVER &amp; SUPABASE E-KeCukur</b>\n` +
     `━━━━━━━━━━━━━━━━━━━\n` +
     `• <b>Telegram Bot:</b> ONLINE (Vercel Serverless 24/7)\n` +
     `• <b>Backend API:</b> ONLINE (https://ecukur.biz.id)\n` +
-    `• <b>Supabase DB:</b> ${supabaseStatus}\n` +
+    `• <b>Supabase DB:</b> ${supabaseStatus} (${latencyMs})\n` +
     `• <b>Target Alert Grup:</b> <code>${groupId}</code>\n` +
-    `• <b>Payment Monitoring:</b> AKTIF\n` +
     `• <b>Jam Server:</b> ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB`
   );
+}
+
+async function getRingkasanText(supabase) {
+  if (!supabase) return '❌ Database Supabase belum terhubung.';
+  const range = jakartaDateRange();
+
+  try {
+    const [
+      { count: activeBarbers },
+      { count: suspendedBarbers },
+      { data: todayBookings },
+      { count: qrisPaidToday },
+      { count: qrisPendingToday }
+    ] = await Promise.all([
+      supabase.from('barbers').select('id', { count: 'exact', head: true }).eq('account_status', 'ACTIVE'),
+      supabase.from('barbers').select('id', { count: 'exact', head: true }).neq('account_status', 'ACTIVE'),
+      supabase
+        .from('bookings')
+        .select('total_price, booking_status, payment_status, booking_source')
+        .gte('created_at', range.start)
+        .lt('created_at', range.end),
+      supabase
+        .from('qris_payments')
+        .select('reference_id', { count: 'exact', head: true })
+        .eq('status', 'PAID')
+        .gte('created_at', range.start)
+        .lt('created_at', range.end),
+      supabase
+        .from('qris_payments')
+        .select('reference_id', { count: 'exact', head: true })
+        .eq('status', 'PENDING')
+        .gte('created_at', range.start)
+        .lt('created_at', range.end)
+    ]);
+
+    const paidTodayList = (todayBookings || []).filter(
+      (b) =>
+        b.payment_status === 'PAID' ||
+        ['CONFIRMED', 'COMPLETED'].includes(String(b.booking_status || '').toUpperCase())
+    );
+    const omsetHariIni = paidTodayList.reduce((acc, b) => acc + (Number(b.total_price) || 0), 0);
+    const walkInToday = paidTodayList.filter((b) => b.booking_source === 'WALK_IN').length;
+    const onlineToday = paidTodayList.length - walkInToday;
+
+    return (
+      `📊 <b>RINGKASAN PLATFORM (${range.date})</b>\n` +
+      `━━━━━━━━━━━━━━━━━━━\n` +
+      `💈 <b>Barber Aktif:</b> ${activeBarbers || 0} | <b>Suspended:</b> ${suspendedBarbers || 0}\n` +
+      `📅 <b>Transaksi Hari Ini:</b> ${paidTodayList.length} (${onlineToday} Online • ${walkInToday} Walk-In)\n` +
+      `💰 <b>Omset Hari Ini:</b> <b>${formatRupiah(omsetHariIni)}</b>\n` +
+      `💳 <b>QRIS Hari Ini:</b> ✅ ${qrisPaidToday || 0} Lunas | ⏳ ${qrisPendingToday || 0} Pending\n` +
+      `━━━━━━━━━━━━━━━━━━━\n` +
+      `Ketik <code>/omset</code> atau <code>/pending</code> untuk detail.`
+    );
+  } catch (e) {
+    return `❌ Gagal memuat ringkasan: ${escapeHtml(e.message)}`;
+  }
+}
+
+async function getOmsetReportText(supabase) {
+  if (!supabase) return '❌ Database Supabase belum terhubung.';
+  try {
+    const range = jakartaDateRange();
+    const todayStartMs = new Date(range.start).getTime();
+    const sevenDaysStart = new Date(todayStartMs - 6 * 24 * 60 * 60 * 1000).toISOString();
+    const nowJkt = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const monthStartUtc = new Date(Date.UTC(nowJkt.getUTCFullYear(), nowJkt.getUTCMonth(), 1) - 7 * 60 * 60 * 1000).toISOString();
+
+    const queryStart = sevenDaysStart < monthStartUtc ? sevenDaysStart : monthStartUtc;
+    const { data, error } = await supabase
+      .from('bookings')
+      .select('total_price, payment_method, payment_status, booking_status, booking_source, created_at')
+      .gte('created_at', queryStart);
+
+    if (error) throw error;
+
+    const paid = (data || []).filter(
+      (b) =>
+        b.payment_status === 'PAID' ||
+        ['CONFIRMED', 'COMPLETED'].includes(String(b.booking_status || '').toUpperCase())
+    );
+
+    const calc = (sinceIso) => {
+      const subset = paid.filter((b) => String(b.created_at || '') >= sinceIso);
+      const total = subset.reduce((s, b) => s + (Number(b.total_price) || 0), 0);
+      const qris = subset.filter((b) => b.payment_method === 'QRIS').reduce((s, b) => s + (Number(b.total_price) || 0), 0);
+      const cash = total - qris;
+      return { count: subset.length, total, qris, cash };
+    };
+
+    const todayStats = calc(range.start);
+    const weekStats = calc(sevenDaysStart);
+    const monthStats = calc(monthStartUtc);
+
+    return (
+      `💰 <b>LAPORAN OMSET E-KeCukur</b>\n` +
+      `━━━━━━━━━━━━━━━━━━━\n` +
+      `📅 <b>Hari Ini (${range.date}):</b>\n` +
+      `   Total: <b>${formatRupiah(todayStats.total)}</b> (${todayStats.count} trx)\n` +
+      `   QRIS: ${formatRupiah(todayStats.qris)} • Tunai: ${formatRupiah(todayStats.cash)}\n\n` +
+      `📆 <b>7 Hari Terakhir:</b>\n` +
+      `   Total: <b>${formatRupiah(weekStats.total)}</b> (${weekStats.count} trx)\n` +
+      `   QRIS: ${formatRupiah(weekStats.qris)} • Tunai: ${formatRupiah(weekStats.cash)}\n\n` +
+      `🗓️ <b>Bulan Ini:</b>\n` +
+      `   Total: <b>${formatRupiah(monthStats.total)}</b> (${monthStats.count} trx)\n` +
+      `   QRIS: ${formatRupiah(monthStats.qris)} • Tunai: ${formatRupiah(monthStats.cash)}`
+    );
+  } catch (e) {
+    return `❌ Gagal memuat laporan omset: ${escapeHtml(e.message)}`;
+  }
+}
+
+async function getBarbersListText(supabase) {
+  if (!supabase) return '❌ Database Supabase belum terhubung.';
+  try {
+    const { data, error } = await supabase
+      .from('barbers')
+      .select('id, name, slug, plan, account_status, plan_expires_at, created_at')
+      .order('created_at', { ascending: false })
+      .limit(15);
+
+    if (error) throw error;
+    if (!data || data.length === 0) return 'Belum ada barber terdaftar.';
+
+    let msg = `💈 <b>DAFTAR BARBER TERDAFTAR (${data.length}):</b>\n━━━━━━━━━━━━━━━━━━━\n`;
+    data.forEach((b, idx) => {
+      const statusIcon = (b.account_status || 'ACTIVE') === 'ACTIVE' ? '🟢' : '⛔';
+      const plan = String(b.plan || 'free').toUpperCase();
+      let sisaStr = 'Gratis';
+      if (plan !== 'FREE') {
+        if (!b.plan_expires_at) {
+          sisaStr = 'Manual';
+        } else {
+          const days = Math.ceil((new Date(b.plan_expires_at).getTime() - Date.now()) / 86400000);
+          sisaStr = days <= 0 ? 'Habis' : `${days} hari`;
+        }
+      }
+      msg += `${idx + 1}. ${statusIcon} <b>${escapeHtml(b.name)}</b> (<code>/${escapeHtml(b.slug || b.id)}</code>)\n`;
+      msg += `   📦 ${plan} • ⏳ ${sisaStr} • ID: <code>${String(b.id).slice(0, 8)}</code>\n`;
+    });
+    return msg;
+  } catch (e) {
+    return `❌ Gagal memuat daftar barber: ${escapeHtml(e.message)}`;
+  }
+}
+
+async function getApprovalQueueText(supabase) {
+  if (!supabase) return '❌ Database Supabase belum terhubung.';
+  try {
+    const { data, error } = await supabase
+      .from('barbers')
+      .select('id, name, slug, account_status, location_city')
+      .neq('account_status', 'ACTIVE')
+      .order('created_at', { ascending: false })
+      .limit(15);
+
+    if (error) throw error;
+    if (!data || data.length === 0) {
+      return '✅ Semua barber sudah berstatus ACTIVE. Tidak ada yang menunggu persetujuan.';
+    }
+
+    let msg = `🛡️ <b>BARBER MENUNGGU PERSETUJUAN / SUSPENDED (${data.length}):</b>\n━━━━━━━━━━━━━━━━━━━\n`;
+    data.forEach((b, idx) => {
+      msg += `${idx + 1}. <b>${escapeHtml(b.name)}</b> (${escapeHtml(b.location_city || '-')})\n`;
+      msg += `   Status: <b>${escapeHtml(b.account_status || 'SUSPENDED')}</b> • ID: <code>${String(b.id).slice(0, 8)}</code>\n`;
+      msg += `   Aktifkan: <code>/setujui ${String(b.id).slice(0, 8)}</code>\n\n`;
+    });
+    return msg;
+  } catch (e) {
+    return `❌ Gagal memuat daftar approval: ${escapeHtml(e.message)}`;
+  }
+}
+
+async function approveBarberById(supabase, idQuery) {
+  if (!supabase) return '❌ Database Supabase belum terhubung.';
+  const q = String(idQuery || '').trim();
+  if (!q) return 'ℹ️ Masukkan ID atau slug barber.\nContoh: <code>/setujui 5ca20725</code>';
+
+  try {
+    const { data: barbers, error } = await supabase
+      .from('barbers')
+      .select('id, name, slug, account_status')
+      .limit(100);
+    if (error) throw error;
+
+    const match = (barbers || []).find(
+      (b) =>
+        String(b.id).toLowerCase() === q.toLowerCase() ||
+        String(b.id).toLowerCase().startsWith(q.toLowerCase()) ||
+        String(b.slug || '').toLowerCase() === q.toLowerCase()
+    );
+
+    if (!match) {
+      return `❌ Barber dengan ID/slug <code>${escapeHtml(q)}</code> tidak ditemukan.`;
+    }
+
+    const { error: updErr } = await supabase
+      .from('barbers')
+      .update({ account_status: 'ACTIVE' })
+      .eq('id', match.id);
+    if (updErr) throw updErr;
+
+    return `✅ Barber <b>${escapeHtml(match.name)}</b> (<code>/${escapeHtml(match.slug || match.id)}</code>) berhasil diaktifkan!`;
+  } catch (e) {
+    return `❌ Gagal mengaktifkan barber: ${escapeHtml(e.message)}`;
+  }
+}
+
+async function getOrderDetailText(supabase, idQuery) {
+  if (!supabase) return '❌ Database Supabase belum terhubung.';
+  const q = String(idQuery || '').trim();
+  if (!q) return 'ℹ️ Masukkan ID booking atau reference QRIS.\nContoh: <code>/order a0dfba</code>';
+
+  try {
+    // 1. Cek di qris_payments dulu jika mirip reference_id
+    const { data: qrisList } = await supabase
+      .from('qris_payments')
+      .select('reference_id, total_amount, status, created_at, paid_at, type, booking_id, customer_name')
+      .ilike('reference_id', `%${q}%`)
+      .order('created_at', { ascending: false })
+      .limit(1);
+
+    if (qrisList && qrisList.length > 0) {
+      const p = qrisList[0];
+      const createdTime = new Date(p.created_at).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
+      const paidTime = p.paid_at ? new Date(p.paid_at).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' }) : '-';
+      return (
+        `🔍 <b>DETAIL TRANSAKSI QRIS</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `• <b>Reference:</b> <code>${escapeHtml(p.reference_id)}</code>\n` +
+        `• <b>Pelanggan:</b> ${escapeHtml(p.customer_name || '-')}\n` +
+        `• <b>Status:</b> ${p.status === 'PAID' ? '✅ LUNAS (PAID)' : escapeHtml(p.status)}\n` +
+        `• <b>Nominal:</b> ${formatRupiah(p.total_amount)}\n` +
+        `• <b>Tipe:</b> ${escapeHtml(p.type || 'BOOKING')}\n` +
+        `• <b>Dibuat:</b> ${createdTime} WIB\n` +
+        `• <b>Lunas:</b> ${paidTime} WIB\n` +
+        (p.status === 'PENDING' ? `\nVerifikasi manual: <code>/verif ${escapeHtml(p.reference_id)}</code>` : '')
+      );
+    }
+
+    // 2. Cek di bookings (exact atau suffix/prefix match)
+    const { data: bookingsList, error } = await supabase
+      .from('bookings')
+      .select('id, customer_name, customer_phone, barber_name, capster_name, service_name, booking_date, start_time, total_price, booking_status, payment_method, payment_status, booking_source')
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (error) throw error;
+
+    const b = (bookingsList || []).find(
+      (item) =>
+        String(item.id).toLowerCase() === q.toLowerCase() ||
+        String(item.id).toLowerCase().startsWith(q.toLowerCase()) ||
+        String(item.id).toLowerCase().endsWith(q.toLowerCase())
+    );
+
+    if (!b) {
+      return `❌ Pesanan / tagihan dengan ID <code>${escapeHtml(q)}</code> tidak ditemukan.`;
+    }
+
+    const shortId = String(b.id).slice(-6).toUpperCase();
+    return (
+      `🔍 <b>DETAIL RESERVASI #${shortId}</b>\n` +
+      `━━━━━━━━━━━━━━━━━━━\n` +
+      `• <b>ID:</b> <code>${escapeHtml(b.id)}</code>\n` +
+      `• <b>Pelanggan:</b> ${escapeHtml(b.customer_name || '-')} (<code>${escapeHtml(b.customer_phone || '-')}</code>)\n` +
+      `• <b>Barber:</b> ${escapeHtml(b.barber_name || '-')}${b.capster_name ? ` (${escapeHtml(b.capster_name)})` : ''}\n` +
+      `• <b>Layanan:</b> ${escapeHtml(b.service_name || '-')}\n` +
+      `• <b>Jadwal:</b> ${escapeHtml(b.booking_date || '-')} ${escapeHtml(String(b.start_time || '').slice(0, 5))} WIB\n` +
+      `• <b>Sumber:</b> ${b.booking_source === 'WALK_IN' ? 'Walk-In' : 'Online'}\n` +
+      `• <b>Nominal:</b> ${formatRupiah(b.total_price)} (${escapeHtml(b.payment_method || 'QRIS')})\n` +
+      `• <b>Status:</b> ${escapeHtml(b.booking_status)} | <b>Bayar:</b> ${escapeHtml(b.payment_status)}\n` +
+      (b.payment_status !== 'PAID' ? `\nVerifikasi lunas: <code>/verif ${shortId}</code>` : '')
+    );
+  } catch (e) {
+    return `❌ Gagal mencari detail pesanan: ${escapeHtml(e.message)}`;
+  }
+}
+
+async function verifyPaymentDirect(supabase, idQuery, adminId) {
+  if (!supabase) return '❌ Database Supabase belum terhubung.';
+  const q = String(idQuery || '').trim();
+  if (!q) return 'ℹ️ Masukkan ID booking atau reference QRIS.\nContoh: <code>/verif ECK-Q-123456</code>';
+
+  try {
+    const { data: qrisMatches } = await supabase
+      .from('qris_payments')
+      .select('id, reference_id, total_amount, base_amount, status, type, booking_id, barber_id, customer_name')
+      .ilike('reference_id', `%${q}%`)
+      .order('created_at', { ascending: false })
+      .limit(1);
+
+    if (qrisMatches && qrisMatches.length > 0) {
+      const target = qrisMatches[0];
+      if (target.status === 'PAID') {
+        return `ℹ️ Tagihan <code>${escapeHtml(target.reference_id)}</code> sudah berstatus <b>PAID</b> sebelumnya.`;
+      }
+
+      const paidAtIso = new Date().toISOString();
+      const { error: qrisUpdErr } = await supabase
+        .from('qris_payments')
+        .update({
+          status: 'PAID',
+          paid_at: paidAtIso,
+          raw_notification: JSON.stringify({ verified_by: 'telegram_admin', admin_id: adminId || 'admin', verified_at: paidAtIso })
+        })
+        .eq('reference_id', target.reference_id);
+      if (qrisUpdErr) throw qrisUpdErr;
+
+      // 1. Jika pembayaran BOOKING, konfirmasi booking
+      if (target.booking_id) {
+        await supabase
+          .from('bookings')
+          .update({
+            payment_status: 'PAID',
+            booking_status: 'CONFIRMED',
+            updated_at: paidAtIso
+          })
+          .eq('id', target.booking_id);
+      }
+
+      // 2. Jika pembayaran TIP, tambahkan ke saldo & riwayat tip barber
+      if (target.type === 'TIP' && target.barber_id) {
+        const { data: barberRow } = await supabase
+          .from('barbers')
+          .select('id, tip_balance, tips_history')
+          .eq('id', target.barber_id)
+          .maybeSingle();
+
+        if (barberRow) {
+          const tipAmount = Number(target.base_amount || target.total_amount) || 0;
+          const tipItem = {
+            id: `tip-${target.id || target.reference_id}`,
+            date: paidAtIso,
+            customerName: target.customer_name || 'Pelanggan Setia',
+            amount: tipAmount,
+            coffeeLabel: 'Kopi',
+            message: 'Tip masuk via Verifikasi Admin Telegram',
+            method: 'Payment Gateway QRIS'
+          };
+          const prevHistory = Array.isArray(barberRow.tips_history) ? barberRow.tips_history : [];
+          await supabase
+            .from('barbers')
+            .update({
+              tip_balance: (Number(barberRow.tip_balance) || 0) + tipAmount,
+              tips_history: [tipItem, ...prevHistory]
+            })
+            .eq('id', barberRow.id);
+        }
+      }
+
+      // 3. Jika pembayaran PLAN_* (Upgrade Paket Barber)
+      if (typeof target.type === 'string' && target.type.startsWith('PLAN_') && target.barber_id) {
+        const parts = target.type.split('_');
+        const targetPlan = (parts[1] || 'capster').toLowerCase();
+        const monthsMatch = target.type.match(/_(\d+)M$/);
+        const durationMonths = monthsMatch ? parseInt(monthsMatch[1], 10) : 1;
+
+        const { data: currentB } = await supabase
+          .from('barbers')
+          .select('id, plan_expires_at, features')
+          .eq('id', target.barber_id)
+          .maybeSingle();
+
+        if (currentB) {
+          const currentExp = currentB.plan_expires_at || currentB.features?.planExpiresAt;
+          const baseDate = currentExp && new Date(currentExp) > new Date() ? new Date(currentExp) : new Date();
+          baseDate.setDate(baseDate.getDate() + durationMonths * 30);
+          const newExpiresAt = baseDate.toISOString();
+
+          await supabase
+            .from('barbers')
+            .update({
+              plan: targetPlan,
+              plan_expires_at: newExpiresAt,
+              features: {
+                ...(currentB.features || {}),
+                planExpiresAt: newExpiresAt
+              }
+            })
+            .eq('id', currentB.id);
+        }
+      }
+
+      return `✅ Pembayaran <code>${escapeHtml(target.reference_id)}</code> (${formatRupiah(target.total_amount)}) berhasil diverifikasi <b>LUNAS</b>!`;
+    }
+
+    // Fallback: verifikasi langsung di bookings berdasarkan ID/short ID
+    const { data: bookingsList } = await supabase
+      .from('bookings')
+      .select('id, customer_name, total_price, payment_status, booking_status')
+      .order('created_at', { ascending: false })
+      .limit(100);
+
+    const bookingMatch = (bookingsList || []).find(
+      (b) =>
+        String(b.id).toLowerCase() === q.toLowerCase() ||
+        String(b.id).toLowerCase().startsWith(q.toLowerCase()) ||
+        String(b.id).toLowerCase().endsWith(q.toLowerCase())
+    );
+
+    if (!bookingMatch) {
+      return `❌ Tidak ditemukan tagihan QRIS atau booking dengan ID <code>${escapeHtml(q)}</code>.`;
+    }
+
+    if (bookingMatch.payment_status === 'PAID') {
+      return `ℹ️ Booking <code>${escapeHtml(bookingMatch.id)}</code> sudah berstatus <b>PAID</b>.`;
+    }
+
+    const { error: updErr } = await supabase
+      .from('bookings')
+      .update({
+        payment_status: 'PAID',
+        booking_status: bookingMatch.booking_status === 'PENDING_PAYMENT' ? 'CONFIRMED' : bookingMatch.booking_status,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', bookingMatch.id);
+    if (updErr) throw updErr;
+
+    return `✅ Booking <b>${escapeHtml(bookingMatch.customer_name || '-')}</b> (${formatRupiah(bookingMatch.total_price)}) berhasil diverifikasi <b>LUNAS</b>!`;
+  } catch (e) {
+    return `❌ Gagal memverifikasi pembayaran: ${escapeHtml(e.message)}`;
+  }
 }
 
 export default async function handler(req, res) {
@@ -424,8 +862,20 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true });
     }
 
-    if (data === 'cb_today') {
-      const text = await getTodaySummaryText(supabase);
+    if (data === 'cb_ringkasan' || data === 'cb_today') {
+      const text = await getRingkasanText(supabase);
+      await sendTelegramMessage(chatId, text, 'HTML', inlineKeyboardMain);
+      return res.status(200).json({ ok: true });
+    }
+
+    if (data === 'cb_omset') {
+      const text = await getOmsetReportText(supabase);
+      await sendTelegramMessage(chatId, text, 'HTML', inlineKeyboardMain);
+      return res.status(200).json({ ok: true });
+    }
+
+    if (data === 'cb_barber') {
+      const text = await getBarbersListText(supabase);
       await sendTelegramMessage(chatId, text, 'HTML', inlineKeyboardMain);
       return res.status(200).json({ ok: true });
     }
@@ -450,6 +900,20 @@ export default async function handler(req, res) {
 
     if (data === 'cb_status') {
       const text = await getStatusText(supabase);
+      await sendTelegramMessage(chatId, text, 'HTML', inlineKeyboardMain);
+      return res.status(200).json({ ok: true });
+    }
+
+    if (typeof data === 'string' && data.startsWith('cb_verif:')) {
+      const ref = data.slice('cb_verif:'.length).trim();
+      const text = await verifyPaymentDirect(supabase, ref, fromId);
+      await sendTelegramMessage(chatId, text, 'HTML', inlineKeyboardMain);
+      return res.status(200).json({ ok: true });
+    }
+
+    if (typeof data === 'string' && data.startsWith('cb_order:')) {
+      const ref = data.slice('cb_order:'.length).trim();
+      const text = await getOrderDetailText(supabase, ref);
       await sendTelegramMessage(chatId, text, 'HTML', inlineKeyboardMain);
       return res.status(200).json({ ok: true });
     }
@@ -481,30 +945,34 @@ export default async function handler(req, res) {
 
   // ─── /start & /help ───
   if (command === '/start' || command === '/help' || command === '/menu') {
-    const helpMsg = 
-      `💈 <b>ecukur Payment Monitor Bot</b> (Serverless 24/7)\n\n` +
-      `Bot monitoring pembayaran QRIS otomatis E-CUKUR siap digunakan.\n\n` +
-      `<b>Fitur & Perintah Cepat:</b>\n` +
-      `• <code>/today</code> - Ringkasan transaksi QRIS hari ini\n` +
-      `• <code>/pending</code> - Daftar pembayaran pending\n` +
-      `• <code>/failed</code> - Pembayaran gagal/kedaluwarsa/dibatalkan\n` +
-      `• <code>/transactions</code> - 10 riwayat transaksi terbaru\n` +
-      `• <code>/balance</code> - Informasi saldo (jika sumber resmi tersedia)\n` +
-      `• <code>/withdrawals</code> - Cek riwayat penarikan saldo capster\n` +
-      `• <code>/cari &lt;no hp/nama&gt;</code> - Cari riwayat booking pelanggan\n` +
-      `• <code>/alerts</code> - Status ketersediaan riwayat alert\n` +
-      `• <code>/status</code> - Kondisi server & database\n` +
-      `• <code>/details &lt;REF&gt;</code> - Cek detail pembayaran spesifik\n` +
-      `• <code>/testgroup</code> - Kirim notifikasi uji coba ke grup alert\n\n` +
-      `<i>Pilih menu di bawah untuk akses cepat:</i>`;
-    
+    const helpMsg =
+      `💈 <b>BOT KONTROL INTERNAL E-KeCukur (BARBER &amp; MORE)</b>\n\n` +
+      `📊 <b>Monitoring &amp; Laporan:</b>\n` +
+      `• <code>/ringkasan</code> — Ringkasan platform &amp; omset hari ini\n` +
+      `• <code>/omset</code> — Laporan omset (Hari ini, 7 hari, Bulan ini)\n` +
+      `• <code>/barber</code> — Daftar barber/studio terdaftar &amp; sisa langganan\n` +
+      `• <code>/withdraw</code> — Antrean penarikan saldo barber\n\n` +
+      `💳 <b>Verifikasi &amp; Reservasi:</b>\n` +
+      `• <code>/pending</code> — Pembayaran QRIS menunggu verifikasi\n` +
+      `• <code>/order id</code> — Detail reservasi/pembayaran (contoh: <code>/order a0dfba</code>)\n` +
+      `• <code>/verif id</code> — Verifikasi lunas pembayaran langsung\n\n` +
+      `🛡️ <b>Kontrol Platform &amp; Approval:</b>\n` +
+      `• <code>/approval</code> — Barber menunggu persetujuan / suspended\n` +
+      `• <code>/setujui id</code> — Aktifkan barber baru\n` +
+      `• <code>/ping</code> — Cek koneksi server &amp; Supabase\n` +
+      `• <code>/myid</code> — Lihat Chat ID Telegram`;
+
     await sendTelegramMessage(chatId, helpMsg, 'HTML', inlineKeyboardMain);
     return res.status(200).json({ ok: true });
   }
 
-  // ─── /groupid ───
-  if (command === '/groupid') {
-    await sendTelegramMessage(chatId, `📍 Chat ID ini adalah: <code>${chatId}</code>`, 'HTML');
+  // ─── /myid & /groupid ───
+  if (command === '/myid' || command === '/groupid') {
+    await sendTelegramMessage(
+      chatId,
+      `📍 <b>Info ID Telegram</b>\n• Chat ID: <code>${chatId}</code>\n• User ID: <code>${fromUserId || '-'}</code>`,
+      'HTML'
+    );
     return res.status(200).json({ ok: true });
   }
 
@@ -518,17 +986,63 @@ export default async function handler(req, res) {
     return res.status(200).json({ ok: true });
   }
 
-  // ─── /status ───
-  if (command === '/status' || command === '/health') {
+  // ─── /ping & /status ───
+  if (command === '/ping' || command === '/status' || command === '/health') {
     const statusMsg = await getStatusText(supabase);
     await sendTelegramMessage(chatId, statusMsg, 'HTML', inlineKeyboardMain);
     return res.status(200).json({ ok: true });
   }
 
-  // ─── /today ───
+  // ─── /ringkasan & /today ───
+  if (command === '/ringkasan') {
+    const msg = await getRingkasanText(supabase);
+    await sendTelegramMessage(chatId, msg, 'HTML', inlineKeyboardMain);
+    return res.status(200).json({ ok: true });
+  }
+
   if (command === '/today') {
     const todayMsg = await getTodaySummaryText(supabase);
     await sendTelegramMessage(chatId, todayMsg, 'HTML', inlineKeyboardMain);
+    return res.status(200).json({ ok: true });
+  }
+
+  // ─── /omset ───
+  if (command === '/omset') {
+    const omsetMsg = await getOmsetReportText(supabase);
+    await sendTelegramMessage(chatId, omsetMsg, 'HTML', inlineKeyboardMain);
+    return res.status(200).json({ ok: true });
+  }
+
+  // ─── /barber & /toko ───
+  if (command === '/barber' || command === '/toko') {
+    const barberMsg = await getBarbersListText(supabase);
+    await sendTelegramMessage(chatId, barberMsg, 'HTML', inlineKeyboardMain);
+    return res.status(200).json({ ok: true });
+  }
+
+  // ─── /approval & /setujui ───
+  if (command === '/approval') {
+    const appMsg = await getApprovalQueueText(supabase);
+    await sendTelegramMessage(chatId, appMsg, 'HTML', inlineKeyboardMain);
+    return res.status(200).json({ ok: true });
+  }
+
+  if (command === '/setujui') {
+    const resMsg = await approveBarberById(supabase, arg1);
+    await sendTelegramMessage(chatId, resMsg, 'HTML', inlineKeyboardMain);
+    return res.status(200).json({ ok: true });
+  }
+
+  // ─── /order & /verif ───
+  if (command === '/order') {
+    const orderMsg = await getOrderDetailText(supabase, arg1);
+    await sendTelegramMessage(chatId, orderMsg, 'HTML', inlineKeyboardMain);
+    return res.status(200).json({ ok: true });
+  }
+
+  if (command === '/verif') {
+    const verifMsg = await verifyPaymentDirect(supabase, arg1, fromUserId);
+    await sendTelegramMessage(chatId, verifMsg, 'HTML', inlineKeyboardMain);
     return res.status(200).json({ ok: true });
   }
 
@@ -573,8 +1087,8 @@ export default async function handler(req, res) {
     return res.status(200).json({ ok: true });
   }
 
-  // ─── /withdrawals & /tarik (FITUR #4) ───
-  if (command === '/withdrawals' || command === '/tarik') {
+  // ─── /withdraw, /withdrawals & /tarik (FITUR #4) ───
+  if (command === '/withdraw' || command === '/withdrawals' || command === '/tarik') {
     const wdMsg = await getWithdrawalsText(supabase);
     await sendTelegramMessage(chatId, wdMsg, 'HTML', inlineKeyboardMain);
     return res.status(200).json({ ok: true });

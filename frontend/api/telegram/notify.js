@@ -1,3 +1,10 @@
+function escapeHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ success: false, error: 'Method Not Allowed' });
@@ -15,7 +22,161 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { message, chatId, type, barberName, amount, bankName, accountNumber, accountHolder, referenceId } = req.body || {};
+    const {
+      message,
+      chatId,
+      type,
+      proofCategory,
+      barberName,
+      slug,
+      email,
+      phone,
+      customerName,
+      bookingId,
+      amount,
+      bankName,
+      accountNumber,
+      accountHolder,
+      referenceId,
+      proofUrl,
+      imageBase64
+    } = req.body || {};
+
+    // 0. Handle Upload Bukti Transfer QRIS langsung lewat /api/telegram/notify
+    if (type === 'SUBMIT_PROOF' || Boolean(proofUrl) || Boolean(imageBase64)) {
+      const targetRef = String(referenceId || bookingId || '').trim();
+      if (!targetRef) {
+        return res.status(400).json({
+          success: false,
+          message: 'Reference ID atau Booking ID wajib disertakan.'
+        });
+      }
+
+      const nowWib = new Date().toLocaleTimeString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+      const categoryLabel = proofCategory || (type !== 'SUBMIT_PROOF' ? type : 'BOOKING');
+
+      const caption =
+        `🧾 <b>[BUKTI TRANSFER MANUAL]</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `• <b>Tipe:</b> ${escapeHtml(categoryLabel)}\n` +
+        `• <b>Nama:</b> ${escapeHtml(customerName || 'Pelanggan')}\n` +
+        `• <b>Nominal:</b> <b>Rp ${(Number(amount) || 0).toLocaleString('id-ID')}</b>\n` +
+        `• <b>Ref / ID:</b> <code>${escapeHtml(targetRef)}</code>\n` +
+        `• <b>Waktu Kirim:</b> ${nowWib} WIB\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `<i>Cek mutasi &amp; foto bukti di atas sebelum klik Verif Lunas:</i>`;
+
+      const safeCbRef = targetRef.slice(0, 50);
+      const replyMarkupObj = {
+        inline_keyboard: [
+          [
+            { text: '✅ Verif Lunas', callback_data: `cb_verif:${safeCbRef}` },
+            { text: '🔍 Cek Detail', callback_data: `cb_order:${safeCbRef}` }
+          ]
+        ]
+      };
+
+      // Mode A: Jika gambar sudah tersimpan di Supabase Storage (ringan & cepat)
+      if (proofUrl && typeof proofUrl === 'string' && /^https?:\/\//i.test(proofUrl)) {
+        const tgRes = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: defaultGroupId,
+            photo: proofUrl,
+            caption,
+            parse_mode: 'HTML',
+            reply_markup: replyMarkupObj
+          })
+        });
+        const tgData = await tgRes.json().catch(() => ({}));
+
+        if (tgRes.ok && tgData?.ok) {
+          return res.status(200).json({
+            success: true,
+            message: 'Bukti transfer berhasil disimpan & dikirim ke admin.'
+          });
+        }
+
+        // Fallback jika Telegram tidak bisa fetch URL langsung: kirim link foto via sendMessage
+        const fallbackRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: defaultGroupId,
+            text: `${caption}\n\n🔗 <a href="${escapeHtml(proofUrl)}">Lihat Foto Bukti Transfer</a>`,
+            parse_mode: 'HTML',
+            reply_markup: replyMarkupObj
+          })
+        });
+        const fallbackData = await fallbackRes.json().catch(() => ({}));
+        if (!fallbackRes.ok || !fallbackData?.ok) {
+          return res.status(502).json({
+            success: false,
+            message: fallbackData?.description || tgData?.description || 'Gagal mengirim bukti transfer ke Telegram admin.'
+          });
+        }
+        return res.status(200).json({
+          success: true,
+          message: 'Bukti transfer berhasil disimpan & dikirim ke admin.'
+        });
+      }
+
+      // Mode B: Fallback Base64 super-kompres
+      if (typeof imageBase64 !== 'string' || !imageBase64.startsWith('data:image/')) {
+        return res.status(400).json({
+          success: false,
+          message: 'Format gambar bukti transfer tidak valid.'
+        });
+      }
+
+      const match = imageBase64.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      if (!match) {
+        return res.status(400).json({
+          success: false,
+          message: 'Data gambar base64 tidak valid.'
+        });
+      }
+
+      const mimeType = match[1];
+      const buffer = Buffer.from(match[2], 'base64');
+      if (buffer.length > 4.5 * 1024 * 1024) {
+        return res.status(413).json({
+          success: false,
+          message: 'Ukuran gambar terlalu besar (maks. 4MB).'
+        });
+      }
+
+      const ext = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg';
+      const form = new FormData();
+      form.append('chat_id', defaultGroupId);
+      form.append('photo', new Blob([buffer], { type: mimeType }), `bukti_${safeCbRef}.${ext}`);
+      form.append('caption', caption);
+      form.append('parse_mode', 'HTML');
+      form.append('reply_markup', JSON.stringify(replyMarkupObj));
+
+      const tgRes = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+        method: 'POST',
+        body: form
+      });
+      const tgData = await tgRes.json();
+
+      if (!tgRes.ok || !tgData?.ok) {
+        return res.status(502).json({
+          success: false,
+          message: tgData?.description || 'Gagal mengirim bukti transfer ke Telegram admin.'
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: 'Bukti transfer berhasil dikirim ke admin untuk diverifikasi.'
+      });
+    }
 
     // 1. Keamanan Chat ID: Hanya izinkan pengiriman ke Group ID resmi atau ID Admin resmi
     const allowedChatIds = new Set([defaultGroupId, ...adminIds]);
@@ -25,26 +186,80 @@ export default async function handler(req, res) {
       return res.status(403).json({ success: false, error: 'Forbidden: Target chatId tidak diizinkan' });
     }
 
-    let textToSend = '';
+    const nowStr = new Date().toLocaleTimeString('id-ID', {
+      timeZone: 'Asia/Jakarta',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
 
-    // 2. Format template terstruktur (Withdrawal)
+    let textToSend = '';
+    let replyMarkup = null;
+
+    // 2. Template Terstruktur Untuk Semua Notifikasi Internal Admin
     if (type === 'WITHDRAWAL') {
       const cleanAmt = Number(amount) || 0;
       if (cleanAmt <= 0) {
         return res.status(400).json({ success: false, error: 'Invalid withdrawal amount' });
       }
 
-      const nowStr = new Date().toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' });
-      textToSend = 
-        `💸 <b>[PENARIKAN SALDO CAPSTER]</b>\n` +
+      textToSend =
+        `💸 <b>[PENARIKAN SALDO BARBER]</b>\n` +
         `━━━━━━━━━━━━━━━━━━━\n` +
-        `💈 <b>Barber:</b> ${barberName || 'Capster E-CUKUR'}\n` +
-        `💰 <b>Nominal:</b> Rp ${cleanAmt.toLocaleString('id-ID')}\n` +
-        `🏦 <b>Rekening:</b> ${bankName || 'BCA'} ${accountNumber || ''} (a.n ${accountHolder || ''})\n` +
-        `🔖 <b>Ref:</b> <code>${referenceId || 'N/A'}</code>\n` +
+        `💈 <b>Barber:</b> ${escapeHtml(barberName || 'Capster E-CUKUR')}\n` +
+        `💰 <b>Nominal:</b> <b>Rp ${cleanAmt.toLocaleString('id-ID')}</b>\n` +
+        `🏦 <b>Rekening:</b> ${escapeHtml(bankName || 'BCA')} ${escapeHtml(accountNumber || '')} (a.n ${escapeHtml(accountHolder || '')})\n` +
+        `🔖 <b>Ref:</b> <code>${escapeHtml(referenceId || 'N/A')}</code>\n` +
         `🕒 <b>Waktu:</b> ${nowStr} WIB\n` +
         `━━━━━━━━━━━━━━━━━━━\n` +
-        `<i>Pencairan saldo telah tercatat di sistem.</i>`;
+        `<i>Segera proses transfer pencairan di Portal Admin.</i>`;
+
+      replyMarkup = {
+        inline_keyboard: [
+          [
+            { text: '💸 Cek Antrean Withdraw', callback_data: 'cb_withdrawals' },
+            { text: '🌐 Buka Portal Admin', url: 'https://ecukur.biz.id/admin/dashboard' }
+          ]
+        ]
+      };
+    } else if (type === 'NEW_BARBER') {
+      textToSend =
+        `💈 <b>[PENDAFTARAN BARBER BARU]</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `• <b>Nama Studio/Barber:</b> ${escapeHtml(barberName || '-')}\n` +
+        `• <b>Link Bio:</b> ecukur.biz.id/${escapeHtml(slug || '-')}\n` +
+        `• <b>Email:</b> ${escapeHtml(email || '-')}\n` +
+        `• <b>No. HP/WA:</b> ${escapeHtml(phone || '-')}\n` +
+        `• <b>Waktu:</b> ${nowStr} WIB\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `<i>Barber baru telah bergabung di platform E-CUKUR.</i>`;
+
+      replyMarkup = {
+        inline_keyboard: [
+          [{ text: '🌐 Kelola di Portal Admin', url: 'https://ecukur.biz.id/admin/dashboard' }]
+        ]
+      };
+    } else if (type === 'PAYMENT_EXPIRED') {
+      const cleanAmt = Number(amount) || 0;
+      textToSend =
+        `⚠️ <b>[TRANSFER MASUK EXPIRED &gt; 15 MENIT]</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `• <b>Pelanggan:</b> ${escapeHtml(customerName || 'Pelanggan')}\n` +
+        `• <b>Nominal:</b> <b>Rp ${cleanAmt.toLocaleString('id-ID')}</b>\n` +
+        `• <b>Ref QRIS:</b> <code>${escapeHtml(referenceId || 'N/A')}</code>\n` +
+        `• <b>Waktu Masuk:</b> ${nowStr} WIB\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `<i>Tagihan sudah kedaluwarsa saat dana masuk. Periksa mutasi &amp; verifikasi manual jika valid:</i>`;
+
+      if (referenceId) {
+        replyMarkup = {
+          inline_keyboard: [
+            [
+              { text: '✅ Verif Lunas Manual', callback_data: `cb_verif:${String(referenceId).slice(0, 50)}` },
+              { text: '🔍 Cek Detail', callback_data: `cb_order:${String(referenceId).slice(0, 50)}` }
+            ]
+          ]
+        };
+      }
     } else if (message && typeof message === 'string') {
       // Jika pesan custom dikirim, wajibkan API Key internal untuk mencegah pembajakan pesan
       const authHeader = req.headers['x-api-key'] || req.headers.authorization;
@@ -57,14 +272,20 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: 'Valid notification type is required' });
     }
 
+    const payload = {
+      chat_id: requestedChatId,
+      text: textToSend,
+      parse_mode: 'HTML'
+    };
+
+    if (replyMarkup) {
+      payload.reply_markup = replyMarkup;
+    }
+
     const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: requestedChatId,
-        text: textToSend,
-        parse_mode: 'HTML'
-      })
+      body: JSON.stringify(payload)
     });
 
     const result = await response.json();
@@ -73,3 +294,4 @@ export default async function handler(req, res) {
     return res.status(500).json({ success: false, error: err.message });
   }
 }
+
