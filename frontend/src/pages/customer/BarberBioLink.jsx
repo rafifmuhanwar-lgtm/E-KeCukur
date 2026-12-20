@@ -37,7 +37,7 @@ import Logo from '../../components/Logo';
 import VerifiedBadge from '../../components/VerifiedBadge';
 import FreeMapPicker from '../../components/FreeMapPicker';
 import { supabase, isSupabaseConfigured } from '../../lib/supabase';
-import { createQrisPayment, checkQrisPaymentStatus, getDynamicQrisImageUrl } from '../../lib/qrisPayment';
+import { createQrisPayment, getDynamicQrisImageUrl } from '../../lib/qrisPayment';
 import { fetchBookingTracking } from '../../lib/bookingTracking';
 import {
   DEFAULT_OPERATING_HOURS,
@@ -58,7 +58,6 @@ import {
   buildGoogleMapsPinUrl,
   buildGoogleMapsEmbedUrl
 } from '../../lib/locationMaps';
-import QrisProofUpload from '../../components/QrisProofUpload';
 import PaymentTimelineCard from '../../components/PaymentTimelineCard';
 
 const getJakartaDateKey = (date = new Date()) => {
@@ -912,65 +911,66 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
     };
   }, [isTippingOpen, tipPaid, selectedTipCapster, tipAmount]);
 
-  const effectiveTipQrisData = directCapsterTipData || tipQrisData;
+  // Buat tagihan QRIS Tip HANYA saat pelanggan menekan "Lanjut ke Halaman Pembayaran"
+  const handleProceedTipPayment = async () => {
+    if (!barberId || tipQrisLoading) return;
+    setTipQrisLoading(true);
+    setTipQrisError('');
 
-  // Auto-generate QRIS tagihan platform jika capster belum memasang QRIS pribadi
-  useEffect(() => {
-    if (!isTippingOpen || tipPaid || !barberId || directCapsterTipData) return undefined;
-    let isCancelled = false;
-    let pollInterval = null;
+    try {
+      const baseName = (tipperName || '').trim() || 'Pelanggan';
+      const taggedCustomerName = selectedTipCapster?.name
+        ? `${baseName} [Untuk: ${selectedTipCapster.name}]`
+        : baseName;
 
-    (async () => {
-      await Promise.resolve();
-      if (isCancelled) return;
+      const res = await createQrisPayment({
+        type: 'TIP',
+        amount: Math.round(Number(tipAmount) || 0),
+        barberId,
+        customerName: taggedCustomerName,
+        qrisImageUrl: tippingQrisImage
+      });
 
-      setTipQrisLoading(true);
-      setTipQrisError('');
-
-      try {
-        const baseName = (tipperNameRef.current || '').trim() || 'Pelanggan';
-        const taggedCustomerName = selectedTipCapster?.name
-          ? `${baseName} [Untuk: ${selectedTipCapster.name}]`
-          : baseName;
-
-        const res = await createQrisPayment({
-          type: 'TIP',
-          amount: tipAmount,
-          barberId,
-          customerName: taggedCustomerName,
-          qrisImageUrl: tippingQrisImage
-        });
-
-        if (isCancelled) return;
-        setTipQrisLoading(false);
-
-        if (res?.success && res.payment) {
-          setTipQrisData(res.payment);
-
-          // Polling status tiap 2.5 detik untuk mendeteksi notifikasi MacroDroid
-          pollInterval = setInterval(async () => {
-            const statusRes = await checkQrisPaymentStatus(res.payment.referenceId);
-            if (statusRes?.success && statusRes.status === 'PAID') {
-              clearInterval(pollInterval);
-              setTipPaid(true);
-            }
-          }, 2500);
-        } else {
-          setTipQrisError(res?.error || 'Tagihan QRIS gagal dibuat. Coba lagi.');
-        }
-      } catch (error) {
-        console.error('Gagal membuat tagihan tip QRIS:', error);
-        if (!isCancelled) setTipQrisError('Tagihan QRIS gagal dibuat. Coba lagi.');
-      } finally {
-        if (!isCancelled) setTipQrisLoading(false);
+      if (!res?.success || !res?.payment) {
+        setTipQrisError(res?.error || res?.message || 'Tagihan QRIS gagal dibuat. Coba lagi.');
+        return;
       }
-    })();
 
-    return () => {
-      isCancelled = true;
-      if (pollInterval) clearInterval(pollInterval);
-    };
-  }, [isTippingOpen, tipAmount, tipPaid, barberId, tippingQrisImage, directCapsterTipData]);
+      const payment = res.payment;
+      const refId = payment.referenceId;
+      const qrImg = payment.qrisImageUrl || getDynamicQrisImageUrl(payment.totalAmount || tipAmount);
+      const paymentCtx = {
+        type: 'TIP',
+        referenceId: refId,
+        barberId: barber?.id || barberId || null,
+        barberName: barber?.name || 'Barber E-CUKUR',
+        customerName: baseName,
+        tipMessage: (tipperMessage || '').trim(),
+        serviceName: selectedTipCapster?.name
+          ? `Tip untuk ${selectedTipCapster.name}`
+          : 'Tip / Apresiasi',
+        scheduleText: selectedCoffeeLabel || 'Apresiasi Online',
+        basePrice: payment.baseAmount || Math.round(Number(tipAmount) || 0),
+        uniqueCode: payment.uniqueCode || null,
+        totalAmount: payment.totalAmount || 0,
+        qrisImageUrl: qrImg,
+        expiresAt: payment.expiresAt || new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+        createdAtIso: new Date().toISOString(),
+        returnPath: window.location.pathname
+      };
+      try {
+        sessionStorage.setItem(`ecukur_payment_ctx_${refId}`, JSON.stringify(paymentCtx));
+      } catch {}
+      setTipQrisData(payment);
+      setIsTippingOpen(false);
+      navigate(`/pembayaran/${encodeURIComponent(refId)}`, { state: { paymentCtx } });
+    } catch (error) {
+      console.error('Gagal membuat tagihan tip QRIS:', error);
+      setTipQrisError('Tagihan QRIS gagal dibuat. Coba lagi.');
+    } finally {
+      setTipQrisLoading(false);
+    }
+  };
 
   // Share link copy
   const handleShare = () => {
@@ -3237,47 +3237,34 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                     </p>
                   </div>
 
-                  {/* QRIS Box: Langsung ke Dompet Capster atau via QRIS Platform */}
-                  {!directCapsterTipData && tipQrisLoading ? (
-                    <p className={`rounded-xl ${theme.serviceCardBg} p-4 text-center text-xs ${theme.textSecondary}`} aria-live="polite">
-                      Menyiapkan tagihan QRIS...
-                    </p>
-                  ) : !directCapsterTipData && tipQrisError ? (
-                    <p className="rounded-xl border border-red-200 bg-red-50 p-4 text-center text-xs text-red-700" role="alert">
-                      {tipQrisError}
-                    </p>
-                  ) : effectiveTipQrisData ? (
+                  {/* QRIS Direct ke Dompet Capster (hanya jika capster pasang QRIS pribadi) */}
+                  {directCapsterTipData && (
                     <div className={`p-3.5 ${theme.serviceCardBg} rounded-2xl border ${theme.cardBorder} text-center space-y-2.5`}>
-                      {effectiveTipQrisData.isDirectCapster && (
-                        <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 text-[10px] font-bold">
-                          <Sparkles className="w-3 h-3" />
-                          <span>Langsung ke QRIS {effectiveTipQrisData.capsterName}{effectiveTipQrisData.merchantName ? ` (${effectiveTipQrisData.merchantName})` : ''}</span>
-                        </div>
-                      )}
+                      <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 text-[10px] font-bold">
+                        <Sparkles className="w-3 h-3" />
+                        <span>Langsung ke QRIS {directCapsterTipData.capsterName}{directCapsterTipData.merchantName ? ` (${directCapsterTipData.merchantName})` : ''}</span>
+                      </div>
 
                       <div className="w-36 h-36 mx-auto rounded-xl bg-white p-2 border border-neutral-200 flex items-center justify-center overflow-hidden shadow-2xs">
                         <img
-                          src={effectiveTipQrisData.qrisImageUrl || getDynamicQrisImageUrl(effectiveTipQrisData.totalAmount)}
+                          src={directCapsterTipData.qrisImageUrl || getDynamicQrisImageUrl(directCapsterTipData.totalAmount)}
                           alt="QRIS"
                           className="w-full h-full object-contain"
                         />
                       </div>
 
-                      {/* Banner Nominal */}
                       <div className={`${theme.cardBg} border ${theme.cardBorder} rounded-xl p-2 text-center`}>
                         <span className={`text-[10px] font-semibold ${theme.textSecondary} block`}>
-                          {effectiveTipQrisData.isDirectCapster
-                            ? 'Nominal otomatis terkunci saat QRIS di-scan:'
-                            : 'Transfer TEPAT termasuk 3 digit kode unik:'}
+                          Nominal otomatis terkunci saat QRIS di-scan:
                         </span>
                         <div className="flex items-center justify-center gap-2 mt-0.5">
                           <span className={`font-display font-extrabold text-base ${theme.servicePrice} font-mono`}>
-                            Rp {Number(effectiveTipQrisData.totalAmount || 0).toLocaleString('id-ID')}
+                            Rp {Number(directCapsterTipData.totalAmount || 0).toLocaleString('id-ID')}
                           </span>
                           <button
                             type="button"
                             onClick={() => {
-                              navigator.clipboard.writeText(String(effectiveTipQrisData.totalAmount));
+                              navigator.clipboard.writeText(String(directCapsterTipData.totalAmount));
                               setCopiedTipAmount(true);
                               setTimeout(() => setCopiedTipAmount(false), 2000);
                             }}
@@ -3286,122 +3273,62 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                             {copiedTipAmount ? '✓ Disalin' : 'Salin'}
                           </button>
                         </div>
-                        {!effectiveTipQrisData.isDirectCapster && (
-                          <span className={`text-[9px] ${theme.textSecondary} block mt-0.5`}>
-                            *Kode unik acak: +Rp {effectiveTipQrisData.uniqueCode} agar diverifikasi otomatis
-                          </span>
-                        )}
                       </div>
 
-                      {effectiveTipQrisData.isDirectCapster ? (
-                        <button
-                          type="button"
-                          onClick={() => setTipPaid(true)}
-                          className={`w-full py-2.5 rounded-xl ${theme.accentBg} ${theme.accentText} text-xs font-bold cursor-pointer transition-transform active:scale-95`}
-                        >
-                          ✓ Saya Sudah Transfer
-                        </button>
-                      ) : (
-                        <div className={`flex items-center justify-center gap-1.5 text-[11px] ${theme.textSecondary} font-medium pt-0.5`}>
-                          <span className="relative flex h-2 w-2">
-                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                            <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                          </span>
-                          <span>Menunggu pembayaran otomatis...</span>
-                        </div>
-                      )}
-
-                      {!effectiveTipQrisData.isDirectCapster && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const refId = effectiveTipQrisData.referenceId;
-                              if (!refId) return;
-                              const qrImg = effectiveTipQrisData.qrisImageUrl || getDynamicQrisImageUrl(effectiveTipQrisData.totalAmount);
-                              const paymentCtx = {
-                                type: 'TIP',
-                                referenceId: refId,
-                                barberId: barber?.id || barberId || null,
-                                barberName: barber?.name || 'Barber E-CUKUR',
-                                customerName: (tipperName || '').trim() || 'Pelanggan',
-                                serviceName: selectedTipCapster?.name
-                                  ? `Tip untuk ${selectedTipCapster.name}`
-                                  : 'Tip / Apresiasi',
-                                scheduleText: 'Apresiasi Online',
-                                basePrice: effectiveTipQrisData.amount || tipAmount || 0,
-                                uniqueCode: effectiveTipQrisData.uniqueCode || null,
-                                totalAmount: effectiveTipQrisData.totalAmount || 0,
-                                qrisImageUrl: qrImg,
-                                expiresAt: effectiveTipQrisData.expiresAt || new Date(Date.now() + 15 * 60 * 1000).toISOString(),
-                                createdAtIso: new Date().toISOString(),
-                                returnPath: window.location.pathname
-                              };
-                              try {
-                                sessionStorage.setItem(`ecukur_payment_ctx_${refId}`, JSON.stringify(paymentCtx));
-                              } catch {}
-                              setIsTippingOpen(false);
-                              navigate(`/pembayaran/${encodeURIComponent(refId)}`, { state: { paymentCtx } });
-                            }}
-                            className={`w-full py-2.5 rounded-xl ${theme.accentBg} ${theme.accentText} text-xs font-bold cursor-pointer transition-transform active:scale-95`}
-                          >
-                            Lanjut ke Halaman Pembayaran
-                          </button>
-
-                          <QrisProofUpload
-                            referenceId={effectiveTipQrisData.referenceId}
-                            type="TIP"
-                            customerName={tipperName || 'Pelanggan'}
-                            barberName={barber?.name || ''}
-                            serviceName="Tip / Apresiasi"
-                            baseAmount={effectiveTipQrisData.amount || 0}
-                            uniqueCode={effectiveTipQrisData.uniqueCode || null}
-                            amount={effectiveTipQrisData.totalAmount}
-                            qrisImageUrl={effectiveTipQrisData.qrisImageUrl || getDynamicQrisImageUrl(effectiveTipQrisData.totalAmount)}
-                            isDark={theme.isDark}
-                            onCheckStatus={async () => {
-                              if (!effectiveTipQrisData.referenceId) return false;
-                              const statusRes = await checkQrisPaymentStatus(effectiveTipQrisData.referenceId);
-                              if (statusRes?.success && statusRes.status === 'PAID') {
-                                setTipPaid(true);
-                                return true;
-                              }
-                              return false;
-                            }}
-                          />
-                        </>
-                      )}
-
+                      <button
+                        type="button"
+                        onClick={() => setTipPaid(true)}
+                        className={`w-full py-2.5 rounded-xl ${theme.accentBg} ${theme.accentText} text-xs font-bold cursor-pointer transition-transform active:scale-95`}
+                      >
+                        ✓ Saya Sudah Transfer
+                      </button>
                     </div>
-                  ) : null}
+                  )}
 
                   {/* Input fields for customer */}
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     <div>
-                      <label className={`text-[11px] font-medium ${theme.textSecondary} block mb-0.5`}>Nama Kamu (Opsional)</label>
+                      <label className={`text-[11px] font-medium ${theme.textSecondary} block mb-1`}>Nama Kamu (Opsional)</label>
                       <input
                         type="text"
                         value={tipperName}
                         onChange={(e) => setTipperName(e.target.value)}
                         placeholder="Nama kamu"
-                        className={`w-full px-2.5 py-1.5 text-xs ${theme.serviceCardBg} border ${theme.cardBorder} ${theme.textPrimary} rounded-lg outline-none`}
+                        className={`w-full px-3 py-2 text-xs ${theme.serviceCardBg} border ${theme.cardBorder} ${theme.textPrimary} rounded-xl outline-none`}
                       />
                     </div>
                     <div>
-                      <label className={`text-[11px] font-medium ${theme.textSecondary} block mb-0.5`}>Pesan (Opsional)</label>
+                      <label className={`text-[11px] font-medium ${theme.textSecondary} block mb-1`}>Pesan (Opsional)</label>
                       <input
                         type="text"
                         value={tipperMessage}
                         onChange={(e) => setTipperMessage(e.target.value)}
                         placeholder="Tulis pesan untuk capster..."
-                        className={`w-full px-2.5 py-1.5 text-xs ${theme.serviceCardBg} border ${theme.cardBorder} ${theme.textPrimary} rounded-lg outline-none`}
+                        className={`w-full px-3 py-2 text-xs ${theme.serviceCardBg} border ${theme.cardBorder} ${theme.textPrimary} rounded-xl outline-none`}
                       />
                     </div>
                   </div>
 
+                  {!directCapsterTipData && tipQrisError && (
+                    <p className="rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-center text-xs text-red-700" role="alert">
+                      {tipQrisError}
+                    </p>
+                  )}
+
+                  {!directCapsterTipData && (
+                    <button
+                      type="button"
+                      disabled={tipQrisLoading}
+                      onClick={handleProceedTipPayment}
+                      className={`w-full py-3 rounded-xl ${theme.accentBg} ${theme.accentText} text-xs font-bold cursor-pointer transition-all active:scale-98 disabled:opacity-60`}
+                    >
+                      {tipQrisLoading ? 'Menyiapkan Pembayaran...' : 'Lanjut ke Halaman Pembayaran'}
+                    </button>
+                  )}
+
                   <button
                     type="button"
-                    onClick={() => { setIsTippingOpen(false); setTipPaid(false); }}
+                    onClick={() => { setIsTippingOpen(false); setTipPaid(false); setTipQrisError(''); }}
                     className={`w-full py-2.5 ${theme.outlineBtn} font-semibold text-xs rounded-xl transition-colors cursor-pointer text-center`}
                   >
                     Tutup

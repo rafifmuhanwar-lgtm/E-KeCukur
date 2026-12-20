@@ -839,9 +839,10 @@ export default function BarberDashboard() {
         return;
       }
 
-      // Alur QRIS E-Cukur (Utama via gateway /api; fallback QRIS dinamis jika dev lokal tanpa backend port 5000)
+      // Alur QRIS E-Cukur (Utama via gateway /api; fallback QRIS dinamis hanya di dev lokal)
       const bookingId = res.booking.id;
       let qrisPayload = null;
+      let qrisErrorMsg = '';
 
       try {
         const qrisRes = await createQrisPayment({
@@ -849,31 +850,33 @@ export default function BarberDashboard() {
           bookingId,
           barberId: barber.id,
           customerName: walkInForm.customerName.trim() || 'Pelanggan Walk-In',
-          amount: numericPrice
+          amount: Math.round(numericPrice)
         });
 
         if (qrisRes?.success && qrisRes?.payment) {
           qrisPayload = {
             bookingId,
             referenceId: qrisRes.payment.referenceId,
-            baseAmount: qrisRes.payment.baseAmount || numericPrice,
+            baseAmount: qrisRes.payment.baseAmount || Math.round(numericPrice),
             uniqueCode: qrisRes.payment.uniqueCode,
             totalAmount: qrisRes.payment.totalAmount,
             qrisImageUrl: qrisRes.payment.qrisImageUrl || qrisRes.payment.qrImageUrl || getDynamicQrisImageUrl(qrisRes.payment.totalAmount),
             expiresAt: qrisRes.payment.expiresAt
           };
+        } else {
+          qrisErrorMsg = qrisRes?.error || qrisRes?.message || '';
         }
-      } catch {
-        // Abaikan jika /api lokal belum dijalankan, lanjut ke fallback QRIS dinamis
+      } catch (err) {
+        qrisErrorMsg = err?.message || '';
       }
 
       if (!qrisPayload) {
         if (!import.meta.env.DEV) {
-          showToast('Tagihan QRIS Walk-In gagal dibuat di server. Silakan coba lagi.');
+          showToast(qrisErrorMsg || 'Tagihan QRIS Walk-In gagal dibuat di server. Silakan coba lagi.');
           return;
         }
         const uniqueCode = Math.floor(100 + Math.random() * 899);
-        const totalAmount = numericPrice + uniqueCode;
+        const totalAmount = Math.round(numericPrice) + uniqueCode;
         const refId = `ECK-WALKIN-${Date.now().toString(36).toUpperCase()}-${uniqueCode}`;
         const qrImg = getDynamicQrisImageUrl(totalAmount);
         const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
@@ -881,7 +884,7 @@ export default function BarberDashboard() {
         qrisPayload = {
           bookingId,
           referenceId: refId,
-          baseAmount: numericPrice,
+          baseAmount: Math.round(numericPrice),
           uniqueCode,
           totalAmount,
           qrisImageUrl: qrImg,
