@@ -1212,6 +1212,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
       uniqueCode,
       totalAmount: finalPrice,
       customerName: customerName.trim(),
+      customerPhone: customerPhone.trim(),
       qrisImageUrl: qrisImg,
       expiresAt: expiresAtIso,
       createdAtIso: new Date().toISOString(),

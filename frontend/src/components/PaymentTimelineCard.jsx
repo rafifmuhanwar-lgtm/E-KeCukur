@@ -151,6 +151,8 @@ export default function PaymentTimelineCard({
           customerName,
           barberName,
           serviceName,
+          scheduleText,
+          uniqueCode,
           amount: totalAmount
         })
       }).catch(() => {});
@@ -616,6 +618,10 @@ export default function PaymentTimelineCard({
             bookingId={bookingId}
             type={type}
             customerName={customerName}
+            barberName={barberName}
+            serviceName={serviceName}
+            scheduleText={scheduleText}
+            uniqueCode={uniqueCode}
             amount={totalAmount}
             onCheckStatus={onCheckStatus}
             onProofSent={handleProofSent}

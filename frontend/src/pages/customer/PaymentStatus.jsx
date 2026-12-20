@@ -13,7 +13,8 @@ import {
   Info,
   QrCode,
   Store,
-  Ticket
+  Ticket,
+  XCircle
 } from 'lucide-react';
 import { toPng } from 'html-to-image';
 import { RazorEMark } from '../../components/Logo';
@@ -98,6 +99,7 @@ export default function PaymentStatus() {
   });
 
   const [isPaid, setIsPaid] = useState(Boolean(ctx?.isPaid));
+  const [isRejected, setIsRejected] = useState(false);
   const [createdAtIso] = useState(() => ctx?.createdAtIso || new Date().toISOString());
   const [confirmedAtIso, setConfirmedAtIso] = useState(null);
   const [proofSentAtIso, setProofSentAtIso] = useState(null);
@@ -118,7 +120,7 @@ export default function PaymentStatus() {
 
   // Countdown timer
   useEffect(() => {
-    if (isPaid) return undefined;
+    if (isPaid || isRejected) return undefined;
     const expiryTime = ctx?.expiresAt
       ? new Date(ctx.expiresAt).getTime()
       : (new Date(createdAtIso).getTime() + 15 * 60 * 1000);
@@ -126,7 +128,7 @@ export default function PaymentStatus() {
       setRemainingMs(Math.max(0, expiryTime - Date.now()));
     }, 1000);
     return () => clearInterval(timer);
-  }, [ctx?.expiresAt, createdAtIso, isPaid]);
+  }, [ctx?.expiresAt, createdAtIso, isPaid, isRejected]);
 
   // Helper mark paid cleanly (saves active ticket for booking)
   const markAsPaid = () => {
@@ -168,6 +170,11 @@ export default function PaymentStatus() {
         markAsPaid();
         return true;
       }
+      if (booking && ['CANCELLED', 'EXPIRED'].includes(String(booking.status || '').toUpperCase())) {
+        setLastUpdatedIso(new Date().toISOString());
+        setIsRejected(true);
+        return false;
+      }
       return false;
     }
     const targetRef = ctx.referenceId || referenceId;
@@ -177,12 +184,17 @@ export default function PaymentStatus() {
         markAsPaid();
         return true;
       }
+      if (res?.success && ['CANCELLED', 'EXPIRED'].includes(String(res.status || '').toUpperCase())) {
+        setLastUpdatedIso(new Date().toISOString());
+        setIsRejected(true);
+        return false;
+      }
     }
     return false;
   };
 
   useEffect(() => {
-    if (isPaid || !ctx) return undefined;
+    if (isPaid || isRejected || !ctx) return undefined;
     let cancelled = false;
     const poll = setInterval(async () => {
       try {
@@ -222,8 +234,13 @@ export default function PaymentStatus() {
           referenceId: ctx?.referenceId || referenceId,
           bookingId: ctx?.bookingId || null,
           customerName: ctx?.customerName || 'Pelanggan',
+          customerPhone: ctx?.customerPhone || '',
           barberName: ctx?.barberName || '',
           serviceName: ctx?.serviceName || '',
+          scheduleText: ctx?.scheduleText || '',
+          bookingMode: ctx?.bookingMode || '',
+          baseAmount: ctx?.basePrice || 0,
+          uniqueCode: ctx?.uniqueCode || null,
           amount: ctx?.totalAmount || 0
         })
       }).catch(() => {});
@@ -385,8 +402,62 @@ export default function PaymentStatus() {
           </a>
         </header>
 
-        {/* ─── A. STATE: BERHASIL (RIGHT SCREEN REFERENCE) ─── */}
-        {isPaid ? (
+        {/* ─── A0. STATE: DITOLAK / BELUM MASUK ─── */}
+        {isRejected ? (
+          <div className="flex-1 flex flex-col">
+            <div className="px-6 pt-8 pb-8 text-center text-white">
+              <div className="w-16 h-16 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-400 flex items-center justify-center mx-auto">
+                <XCircle className="w-9 h-9" />
+              </div>
+              <h1 className="font-display font-extrabold text-2xl tracking-tight mt-4">
+                Pembayaran Belum Ditemukan
+              </h1>
+              <p className="text-xs text-neutral-300 mt-1.5 max-w-[270px] mx-auto leading-relaxed">
+                Admin belum menemukan dana masuk untuk transaksi ini, atau tagihan telah dibatalkan.
+              </p>
+            </div>
+
+            <div className="flex-1 bg-white rounded-t-[28px] px-5 pt-6 pb-8 flex flex-col justify-between gap-6">
+              <div className="space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <span className="text-xs text-neutral-500 block">Total Tagihan</span>
+                    <div className="font-display font-extrabold text-2xl text-[#171717] font-mono mt-0.5">
+                      Rp {Number(ctx.totalAmount || 0).toLocaleString('id-ID')}
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold shrink-0">
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>Ditolak</span>
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-[#F7F6F2] border border-neutral-200 text-xs text-neutral-600 leading-relaxed">
+                  Jika Anda merasa <strong>sudah mentransfer</strong>, silakan hubungi Customer Service resmi E-CUKUR dengan melampirkan bukti transfer dan ID Transaksi <code className="font-mono font-bold text-[#171717]">{shortRef}</code>.
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <a
+                  href={supportUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="w-full py-3.5 bg-[#171717] hover:bg-neutral-800 text-white font-bold text-xs rounded-2xl transition-colors flex items-center justify-center gap-2"
+                >
+                  <Headphones className="w-4 h-4" />
+                  <span>Hubungi Customer Service</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => navigate(ctx.returnPath || '/')}
+                  className="w-full py-3 bg-white hover:bg-neutral-50 border border-neutral-300 text-[#171717] font-semibold text-xs rounded-2xl transition-colors cursor-pointer"
+                >
+                  Buat Pesanan Baru
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : isPaid ? (
           <div className="flex-1 flex flex-col">
             {/* Dark Hero with Exact Lottie Success Animation */}
             <div className="px-6 pt-2 pb-7 text-center text-white">
@@ -703,6 +774,13 @@ export default function PaymentStatus() {
                 bookingId={ctx.bookingId}
                 type={ctx.type || 'BOOKING'}
                 customerName={ctx.customerName || 'Pelanggan'}
+                customerPhone={ctx.customerPhone || ''}
+                barberName={ctx.barberName || ''}
+                serviceName={ctx.serviceName || ''}
+                scheduleText={ctx.scheduleText || ''}
+                bookingMode={ctx.bookingMode || ''}
+                baseAmount={ctx.basePrice || 0}
+                uniqueCode={ctx.uniqueCode || null}
                 amount={ctx.totalAmount || 0}
                 onCheckStatus={checkStatusOnce}
                 onProofSent={handleProofSent}

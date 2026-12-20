@@ -32,9 +32,13 @@ export default async function handler(req, res) {
       email,
       phone,
       customerName,
+      customerPhone,
       bookingId,
       serviceName,
       bookingMode,
+      scheduleText,
+      baseAmount,
+      uniqueCode,
       date,
       time,
       reason,
@@ -66,23 +70,37 @@ export default async function handler(req, res) {
         minute: '2-digit'
       });
       const categoryLabel = proofCategory || (type !== 'SUBMIT_PROOF' ? type : 'BOOKING');
+      const modeLabel = bookingMode === 'home_service' ? 'Home Service' : bookingMode === 'studio' ? 'Datang ke Studio' : '';
+      const scheduleLine = scheduleText || [date, time ? `${time} WIB` : ''].filter(Boolean).join(' • ');
+      const detailLines = [
+        `• <b>Tipe:</b> ${escapeHtml(categoryLabel)}${modeLabel ? ` (${modeLabel})` : ''}`,
+        `• <b>Pelanggan:</b> ${escapeHtml(customerName || 'Pelanggan')}${customerPhone ? ` (${escapeHtml(customerPhone)})` : ''}`,
+        barberName ? `• <b>Barber:</b> ${escapeHtml(barberName)}` : '',
+        serviceName ? `• <b>Layanan:</b> ${escapeHtml(serviceName)}` : '',
+        scheduleLine ? `• <b>Jadwal:</b> ${escapeHtml(scheduleLine)}` : '',
+        Number(baseAmount || 0) > 0 && Number(uniqueCode || 0) > 0
+          ? `• <b>Rincian:</b> Rp ${Number(baseAmount).toLocaleString('id-ID')} + kode unik <b>${escapeHtml(uniqueCode)}</b>`
+          : '',
+        `• <b>Cek Mutasi Sebesar:</b> <b>Rp ${(Number(amount) || 0).toLocaleString('id-ID')}</b>`,
+        `• <b>Ref / ID:</b> <code>${escapeHtml(targetRef)}</code>`,
+        `• <b>Waktu Kirim:</b> ${nowWib} WIB`
+      ].filter(Boolean).join('\n');
 
       const caption =
         `🧾 <b>[BUKTI TRANSFER MANUAL]</b>\n` +
         `━━━━━━━━━━━━━━━━━━━\n` +
-        `• <b>Tipe:</b> ${escapeHtml(categoryLabel)}\n` +
-        `• <b>Nama:</b> ${escapeHtml(customerName || 'Pelanggan')}\n` +
-        `• <b>Nominal:</b> <b>Rp ${(Number(amount) || 0).toLocaleString('id-ID')}</b>\n` +
-        `• <b>Ref / ID:</b> <code>${escapeHtml(targetRef)}</code>\n` +
-        `• <b>Waktu Kirim:</b> ${nowWib} WIB\n` +
+        `${detailLines}\n` +
         `━━━━━━━━━━━━━━━━━━━\n` +
-        `<i>Cek mutasi &amp; foto bukti di atas sebelum klik Verif Lunas:</i>`;
+        `<i>Cek mutasi &amp; foto bukti di atas sebelum memilih tindakan:</i>`;
 
       const safeCbRef = targetRef.slice(0, 50);
       const replyMarkupObj = {
         inline_keyboard: [
           [
             { text: '✅ Verif Lunas', callback_data: `cb_verif:${safeCbRef}` },
+            { text: '❌ Tolak / Belum Masuk', callback_data: `cb_reject:${safeCbRef}` }
+          ],
+          [
             { text: '🔍 Cek Detail', callback_data: `cb_order:${safeCbRef}` }
           ]
         ]
@@ -272,24 +290,37 @@ export default async function handler(req, res) {
       const cleanAmt = Number(amount) || 0;
       const safeRef = String(referenceId || bookingId || 'N/A').trim();
       const safeCbRef = safeRef.slice(0, 50);
+      const modeLabel = bookingMode === 'home_service' ? 'Home Service' : bookingMode === 'studio' ? 'Datang ke Studio' : '';
+      const scheduleLine = scheduleText || [date, time ? `${time} WIB` : ''].filter(Boolean).join(' • ');
+      const detailLines = [
+        `• <b>Tipe:</b> ${escapeHtml(proofCategory || 'BOOKING')}${modeLabel ? ` (${modeLabel})` : ''}`,
+        `• <b>Pelanggan:</b> ${escapeHtml(customerName || 'Pelanggan')}${customerPhone ? ` (${escapeHtml(customerPhone)})` : ''}`,
+        barberName ? `• <b>Barber:</b> ${escapeHtml(barberName)}` : '',
+        serviceName ? `• <b>Layanan:</b> ${escapeHtml(serviceName)}` : '',
+        scheduleLine ? `• <b>Jadwal:</b> ${escapeHtml(scheduleLine)}` : '',
+        Number(baseAmount || 0) > 0 && Number(uniqueCode || 0) > 0
+          ? `• <b>Rincian:</b> Rp ${Number(baseAmount).toLocaleString('id-ID')} + kode unik <b>${escapeHtml(uniqueCode)}</b>`
+          : '',
+        `• <b>Cek Mutasi Sebesar:</b> <b>Rp ${cleanAmt.toLocaleString('id-ID')}</b>`,
+        `• <b>Ref / ID:</b> <code>${escapeHtml(safeRef)}</code>`,
+        `• <b>Waktu Konfirmasi:</b> ${nowStr} WIB`
+      ].filter(Boolean).join('\n');
+
       textToSend =
         `⏳ <b>[KONFIRMASI: PELANGGAN SUDAH TRANSFER]</b>\n` +
         `━━━━━━━━━━━━━━━━━━━\n` +
-        `• <b>Tipe:</b> ${escapeHtml(proofCategory || 'BOOKING')}${bookingMode ? ` (${escapeHtml(bookingMode)})` : ''}\n` +
-        `• <b>Nama:</b> ${escapeHtml(customerName || 'Pelanggan')}\n` +
-        (barberName ? `• <b>Barber:</b> ${escapeHtml(barberName)}\n` : '') +
-        (serviceName ? `• <b>Layanan:</b> ${escapeHtml(serviceName)}\n` : '') +
-        `• <b>Total Nominal:</b> <b>Rp ${cleanAmt.toLocaleString('id-ID')}</b>\n` +
-        `• <b>Ref / ID:</b> <code>${escapeHtml(safeRef)}</code>\n` +
-        `• <b>Waktu Konfirmasi:</b> ${nowStr} WIB\n` +
+        `${detailLines}\n` +
         `━━━━━━━━━━━━━━━━━━━\n` +
-        `<i>Pelanggan menekan "Saya Sudah Transfer" tanpa lampiran foto. Cek mutasi masuk lalu klik Verif Lunas:</i>`;
+        `<i>Pelanggan menekan "Saya Sudah Transfer" tanpa lampiran foto.\nCek mutasi masuk, lalu pilih tindakan:</i>`;
 
       if (safeRef !== 'N/A') {
         replyMarkup = {
           inline_keyboard: [
             [
               { text: '✅ Verif Lunas', callback_data: `cb_verif:${safeCbRef}` },
+              { text: '❌ Tolak / Belum Masuk', callback_data: `cb_reject:${safeCbRef}` }
+            ],
+            [
               { text: '🔍 Cek Detail', callback_data: `cb_order:${safeCbRef}` }
             ]
           ]

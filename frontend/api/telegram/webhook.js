@@ -787,6 +787,106 @@ async function verifyPaymentDirect(supabase, idQuery, adminId) {
   }
 }
 
+async function rejectPaymentDirect(supabase, idQuery, adminId) {
+  if (!supabase) return '❌ Database Supabase belum terhubung.';
+  const q = String(idQuery || '').trim();
+  if (!q) return 'ℹ️ Masukkan ID booking atau reference QRIS yang akan ditolak.';
+
+  try {
+    const nowIso = new Date().toISOString();
+    const { data: qrisMatches } = await supabase
+      .from('qris_payments')
+      .select('id, reference_id, total_amount, status, type, booking_id, customer_name')
+      .ilike('reference_id', `%${q}%`)
+      .order('created_at', { ascending: false })
+      .limit(1);
+
+    if (qrisMatches && qrisMatches.length > 0) {
+      const target = qrisMatches[0];
+      if (target.status === 'PAID') {
+        return `⚠️ Tagihan <code>${escapeHtml(target.reference_id)}</code> sudah berstatus <b>PAID</b> dan tidak dapat ditolak dari sini.`;
+      }
+      if (target.status === 'CANCELLED') {
+        return `ℹ️ Tagihan <code>${escapeHtml(target.reference_id)}</code> sudah ditolak / dibatalkan sebelumnya.`;
+      }
+
+      const { error: qrisErr } = await supabase
+        .from('qris_payments')
+        .update({
+          status: 'CANCELLED',
+          raw_notification: JSON.stringify({
+            rejected_by: 'telegram_admin',
+            admin_id: adminId || 'admin',
+            rejected_at: nowIso,
+            reason: 'Dana belum ditemukan / ditolak admin via Telegram'
+          })
+        })
+        .eq('reference_id', target.reference_id);
+      if (qrisErr) throw qrisErr;
+
+      if (target.booking_id) {
+        await supabase
+          .from('bookings')
+          .update({
+            booking_status: 'CANCELLED',
+            updated_at: nowIso
+          })
+          .eq('id', target.booking_id)
+          .eq('booking_status', 'PENDING_PAYMENT')
+          .neq('payment_status', 'PAID');
+      }
+
+      return (
+        `❌ <b>[PEMBAYARAN DITOLAK]</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `• <b>Pelanggan:</b> ${escapeHtml(target.customer_name || '-')}\n` +
+        `• <b>Nominal:</b> ${formatRupiah(target.total_amount)}\n` +
+        `• <b>Ref QRIS:</b> <code>${escapeHtml(target.reference_id)}</code>\n` +
+        `• <b>Status Baru:</b> <b>CANCELLED</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `<i>Slot jadwal otomatis dibebaskan &amp; layar pelanggan akan menampilkan status Ditolak.</i>`
+      );
+    }
+
+    // Fallback: cari langsung di tabel bookings jika belum tercatat di qris_payments
+    const { data: bookingsList } = await supabase
+      .from('bookings')
+      .select('id, customer_name, total_price, payment_status, booking_status')
+      .order('created_at', { ascending: false })
+      .limit(100);
+
+    const bookingMatch = (bookingsList || []).find(
+      (b) =>
+        String(b.id).toLowerCase() === q.toLowerCase() ||
+        String(b.id).toLowerCase().startsWith(q.toLowerCase()) ||
+        String(b.id).toLowerCase().endsWith(q.toLowerCase())
+    );
+
+    if (!bookingMatch) {
+      return `❌ Tidak ditemukan tagihan QRIS atau booking dengan ID <code>${escapeHtml(q)}</code>.`;
+    }
+    if (bookingMatch.payment_status === 'PAID') {
+      return `⚠️ Booking <code>${escapeHtml(bookingMatch.id)}</code> sudah berstatus <b>PAID</b> dan tidak dapat ditolak.`;
+    }
+
+    await supabase
+      .from('bookings')
+      .update({ booking_status: 'CANCELLED', updated_at: nowIso })
+      .eq('id', bookingMatch.id)
+      .neq('payment_status', 'PAID');
+
+    return (
+      `❌ <b>[BOOKING DITOLAK]</b>\n` +
+      `• <b>Pelanggan:</b> ${escapeHtml(bookingMatch.customer_name || '-')}\n` +
+      `• <b>Nominal:</b> ${formatRupiah(bookingMatch.total_price)}\n` +
+      `• <b>ID:</b> <code>${escapeHtml(bookingMatch.id)}</code>\n` +
+      `<i>Booking dibatalkan &amp; slot jam dibuka kembali.</i>`
+    );
+  } catch (e) {
+    return `❌ Gagal menolak pembayaran: ${escapeHtml(e.message)}`;
+  }
+}
+
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
 
@@ -907,6 +1007,13 @@ export default async function handler(req, res) {
     if (typeof data === 'string' && data.startsWith('cb_verif:')) {
       const ref = data.slice('cb_verif:'.length).trim();
       const text = await verifyPaymentDirect(supabase, ref, fromId);
+      await sendTelegramMessage(chatId, text, 'HTML', inlineKeyboardMain);
+      return res.status(200).json({ ok: true });
+    }
+
+    if (typeof data === 'string' && data.startsWith('cb_reject:')) {
+      const ref = data.slice('cb_reject:'.length).trim();
+      const text = await rejectPaymentDirect(supabase, ref, fromId);
       await sendTelegramMessage(chatId, text, 'HTML', inlineKeyboardMain);
       return res.status(200).json({ ok: true });
     }
