@@ -466,6 +466,114 @@ export default function AdminMasterDashboard() {
     };
   }, [loadWebhookLogs]);
 
+  // All Transactions (QRIS Ledger: Booking, Walk-In, Plan, Tip)
+  const [allTransactions, setAllTransactions] = useState([]);
+  const [allTxLoading, setAllTxLoading] = useState(false);
+  const [allTxError, setAllTxError] = useState('');
+  const [txSearchQuery, setTxSearchQuery] = useState('');
+  const [txTypeFilter, setTxTypeFilter] = useState('ALL');
+  const [txStatusFilter, setTxStatusFilter] = useState('ALL');
+  const [copiedTxRef, setCopiedTxRef] = useState(null);
+
+  const loadAllTransactions = useCallback(async () => {
+    if (!isSupabaseConfigured || !supabase) return;
+    setAllTxLoading(true);
+    setAllTxError('');
+    try {
+      const { data, error } = await supabase
+        .from('qris_payments')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(200);
+      if (error) throw error;
+      setAllTransactions(Array.isArray(data) ? data : []);
+    } catch (err) {
+      setAllTxError(err?.message || 'Gagal memuat riwayat transaksi.');
+    } finally {
+      setAllTxLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      await Promise.resolve();
+      if (!active) return;
+      loadAllTransactions();
+    })();
+    return () => {
+      active = false;
+    };
+  }, [loadAllTransactions]);
+
+  const barberNameById = useMemo(() => {
+    const map = {};
+    (barbers || []).forEach((b) => {
+      if (b?.id) map[String(b.id)] = b.name || 'Barber';
+    });
+    return map;
+  }, [barbers]);
+
+  const filteredAllTransactions = useMemo(() => {
+    const q = txSearchQuery.trim().toLowerCase();
+    return allTransactions.filter((tx) => {
+      const rawType = String(tx.type || 'BOOKING').toUpperCase();
+      const rawStatus = String(tx.status || 'PENDING').toUpperCase();
+
+      if (txTypeFilter === 'PLAN' && !rawType.startsWith('PLAN')) return false;
+      if (txTypeFilter === 'BOOKING' && rawType !== 'BOOKING') return false;
+      if (txTypeFilter === 'TIP' && rawType !== 'TIP') return false;
+
+      if (txStatusFilter !== 'ALL' && rawStatus !== txStatusFilter) return false;
+
+      if (q) {
+        const hay = [
+          tx.reference_id,
+          tx.customer_name,
+          tx.customer_phone,
+          barberNameById[String(tx.barber_id)] || '',
+          tx.type,
+          String(tx.total_amount || '')
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [allTransactions, txSearchQuery, txTypeFilter, txStatusFilter, barberNameById]);
+
+  const allTxStats = useMemo(() => {
+    let paidTotal = 0;
+    let paidCount = 0;
+    let pendingTotal = 0;
+    let pendingCount = 0;
+    let rejectedCount = 0;
+
+    allTransactions.forEach((tx) => {
+      const st = String(tx.status || 'PENDING').toUpperCase();
+      const amt = Number(tx.total_amount) || Number(tx.base_amount) || 0;
+      if (st === 'PAID') {
+        paidTotal += amt;
+        paidCount += 1;
+      } else if (st === 'PENDING') {
+        pendingTotal += amt;
+        pendingCount += 1;
+      } else if (st === 'CANCELLED' || st === 'EXPIRED') {
+        rejectedCount += 1;
+      }
+    });
+
+    return {
+      totalCount: allTransactions.length,
+      paidTotal,
+      paidCount,
+      pendingTotal,
+      pendingCount,
+      rejectedCount
+    };
+  }, [allTransactions]);
+
   // Global Platform Settings State (tersimpan persisten di LocalStorage & Supabase)
   const [platformName, setPlatformName] = useState(() => {
     try {
@@ -2050,6 +2158,7 @@ export default function AdminMasterDashboard() {
             { id: 'database', label: 'Supabase Data Studio (CRUD)', icon: Database, highlight: true },
             { id: 'barbers', label: 'Daftar Barber', icon: Users, badge: barbers.length },
             { id: 'bookings', label: 'Semua Booking Reservasi', icon: Calendar, badge: (Array.isArray(bookings) ? bookings.filter(isBookingVisibleInDashboard).length : 0) || null },
+            { id: 'transactions', label: 'Semua Transaksi', icon: CreditCard, badge: allTransactions.length || null },
             { id: 'gateway', label: 'Pusat Payhook & QRIS', icon: Smartphone },
             { id: 'withdrawals', label: 'Pencairan Saldo Tip', icon: Landmark, badge: metrics.pendingWithdrawalsCount || null },
             { id: 'settings', label: 'Pengaturan Platform', icon: Sliders },
@@ -3014,6 +3123,211 @@ export default function AdminMasterDashboard() {
               </div>
             </div>
 
+          </motion.div>
+        )}
+
+        {/* ══════════════════════════════════════════ */}
+        {/* TAB 3B: SEMUA TRANSAKSI (QRIS LEDGER)      */}
+        {/* ══════════════════════════════════════════ */}
+        {activeTab === 'transactions' && (
+          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="space-y-5">
+            {/* KPI Summary */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs">
+                <span className="text-[11px] font-semibold text-neutral-500 block">Total Transaksi</span>
+                <div className="font-display font-black text-2xl text-[#171717] mt-1">{allTxStats.totalCount}</div>
+                <span className="text-[11px] text-neutral-400">200 transaksi terbaru</span>
+              </div>
+              <div className="bg-white p-4 rounded-2xl border border-emerald-200/80 shadow-2xs">
+                <span className="text-[11px] font-semibold text-emerald-800 block">Lunas (PAID)</span>
+                <div className="font-display font-black text-xl text-emerald-900 mt-1 font-mono">{formatRupiah(allTxStats.paidTotal)}</div>
+                <span className="text-[11px] text-emerald-700">{allTxStats.paidCount} transaksi terverifikasi</span>
+              </div>
+              <div className="bg-white p-4 rounded-2xl border border-amber-200/80 shadow-2xs">
+                <span className="text-[11px] font-semibold text-amber-800 block">Menunggu (PENDING)</span>
+                <div className="font-display font-black text-xl text-amber-900 mt-1 font-mono">{formatRupiah(allTxStats.pendingTotal)}</div>
+                <span className="text-[11px] text-amber-700">{allTxStats.pendingCount} menunggu cek mutasi</span>
+              </div>
+              <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs">
+                <span className="text-[11px] font-semibold text-neutral-500 block">Ditolak / Kedaluwarsa</span>
+                <div className="font-display font-black text-2xl text-rose-700 mt-1">{allTxStats.rejectedCount}</div>
+                <span className="text-[11px] text-neutral-400">Status CANCELLED / EXPIRED</span>
+              </div>
+            </div>
+
+            {/* Filter & Search Toolbar */}
+            <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="relative flex-1 max-w-md">
+                <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={txSearchQuery}
+                  onChange={(e) => setTxSearchQuery(e.target.value)}
+                  placeholder="Cari ref ID, nama, barber, HP, atau nominal..."
+                  className="w-full pl-9 pr-3 py-2 text-xs bg-neutral-50 border border-neutral-200 rounded-xl outline-none focus:border-[#285844]"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex bg-neutral-100 p-1 rounded-xl gap-1">
+                  {[
+                    { id: 'ALL', label: 'Semua' },
+                    { id: 'BOOKING', label: 'Booking' },
+                    { id: 'PLAN', label: 'Paket' },
+                    { id: 'TIP', label: 'Tip' }
+                  ].map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setTxTypeFilter(item.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                        txTypeFilter === item.id
+                          ? 'bg-[#171717] text-white'
+                          : 'text-neutral-600 hover:text-neutral-900'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+
+                <select
+                  value={txStatusFilter}
+                  onChange={(e) => setTxStatusFilter(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-neutral-200 bg-neutral-50 text-xs font-semibold text-neutral-700 outline-none"
+                >
+                  <option value="ALL">Semua Status</option>
+                  <option value="PAID">PAID</option>
+                  <option value="PENDING">PENDING</option>
+                  <option value="CANCELLED">CANCELLED</option>
+                  <option value="EXPIRED">EXPIRED</option>
+                </select>
+
+                <button
+                  type="button"
+                  onClick={loadAllTransactions}
+                  disabled={allTxLoading}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#285844] hover:bg-[#1E4334] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${allTxLoading ? 'animate-spin' : ''}`} />
+                  <span>Muat Ulang</span>
+                </button>
+              </div>
+            </div>
+
+            {allTxError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{allTxError}</span>
+              </div>
+            )}
+
+            {/* Ledger Table */}
+            <div className="bg-white rounded-2xl border border-neutral-200 shadow-2xs overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-neutral-50 border-b border-neutral-200 text-[11px] uppercase tracking-wider text-neutral-500">
+                    <tr>
+                      <th className="px-4 py-3 font-bold">Waktu</th>
+                      <th className="px-4 py-3 font-bold">Ref ID</th>
+                      <th className="px-4 py-3 font-bold">Tipe</th>
+                      <th className="px-4 py-3 font-bold">Pelanggan / Barber</th>
+                      <th className="px-4 py-3 font-bold text-right">Dasar + Unik</th>
+                      <th className="px-4 py-3 font-bold text-right">Total</th>
+                      <th className="px-4 py-3 font-bold text-center">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-100">
+                    {filteredAllTransactions.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-10 text-center text-neutral-400">
+                          {allTxLoading ? 'Memuat semua transaksi...' : 'Tidak ada transaksi yang cocok dengan filter.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredAllTransactions.map((tx) => {
+                        const rawType = String(tx.type || 'BOOKING').toUpperCase();
+                        const rawStatus = String(tx.status || 'PENDING').toUpperCase();
+                        const isPlan = rawType.startsWith('PLAN');
+                        const typeBadgeClass = isPlan
+                          ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                          : rawType === 'TIP'
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : 'bg-emerald-50 text-emerald-800 border-emerald-200';
+                        const statusBadgeClass = rawStatus === 'PAID'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : rawStatus === 'PENDING'
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : rawStatus === 'CANCELLED'
+                              ? 'bg-rose-50 text-rose-700 border-rose-200'
+                              : 'bg-neutral-100 text-neutral-600 border-neutral-200';
+                        const createdDate = tx.created_at ? new Date(tx.created_at) : null;
+                        return (
+                          <tr key={tx.id || tx.reference_id} className="hover:bg-neutral-50/70 transition-colors">
+                            <td className="px-4 py-3 whitespace-nowrap text-neutral-600 font-mono text-[11px]">
+                              {createdDate
+                                ? `${createdDate.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: '2-digit' })} ${createdDate.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`
+                                : '-'}
+                            </td>
+                            <td className="px-4 py-3 whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <span className="font-mono font-bold text-[#171717] text-[11px] bg-neutral-100 px-2 py-0.5 rounded-md">
+                                  {String(tx.reference_id || '-').length > 18
+                                    ? `${String(tx.reference_id).slice(0, 10)}…${String(tx.reference_id).slice(-5)}`
+                                    : (tx.reference_id || '-')}
+                                </span>
+                                {tx.reference_id && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(String(tx.reference_id));
+                                      setCopiedTxRef(tx.reference_id);
+                                      setTimeout(() => setCopiedTxRef(null), 1500);
+                                    }}
+                                    className="p-1 rounded hover:bg-neutral-200 text-neutral-500 cursor-pointer"
+                                    title="Salin Ref ID"
+                                  >
+                                    {copiedTxRef === tx.reference_id ? (
+                                      <Check className="w-3 h-3 text-emerald-600" />
+                                    ) : (
+                                      <Copy className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 whitespace-nowrap">
+                              <span className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${typeBadgeClass}`}>
+                                {rawType}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="font-semibold text-[#171717] leading-snug">{tx.customer_name || 'Pelanggan'}</div>
+                              <div className="text-[11px] text-neutral-500">
+                                {barberNameById[String(tx.barber_id)] || (tx.barber_id ? `Barber #${String(tx.barber_id).slice(0, 6)}` : '-')}
+                                {tx.customer_phone ? ` • ${tx.customer_phone}` : ''}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 text-right whitespace-nowrap font-mono text-[11px] text-neutral-600">
+                              {formatRupiah(tx.base_amount || 0)}
+                              {tx.unique_code ? <span className="text-neutral-400"> +{tx.unique_code}</span> : null}
+                            </td>
+                            <td className="px-4 py-3 text-right whitespace-nowrap font-mono font-bold text-[#171717]">
+                              {formatRupiah(tx.total_amount || tx.base_amount || 0)}
+                            </td>
+                            <td className="px-4 py-3 text-center whitespace-nowrap">
+                              <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full border text-[10.5px] font-bold ${statusBadgeClass}`}>
+                                {rawStatus}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </motion.div>
         )}
 

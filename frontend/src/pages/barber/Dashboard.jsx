@@ -460,17 +460,29 @@ export default function BarberDashboard() {
       .reduce((acc, w) => acc + (Number(w.amount) || 0), 0);
   }, [barber]);
 
+  const getPayoutNotifKeys = (w) => {
+    if (!w) return [];
+    const status = String(w.status || '').trim();
+    const keys = [];
+    if (w.id) keys.push(`${w.id}`, `${w.id}:${status}`);
+    if (w.referenceId) keys.push(`${w.referenceId}`, `${w.referenceId}:${status}`);
+    if (keys.length === 0) keys.push(`${w.date || ''}-${w.amount || 0}:${status}`);
+    return keys;
+  };
+
   const [dismissedPayoutNotifs, setDismissedPayoutNotifs] = useState(() => {
     try {
-      return JSON.parse(localStorage.getItem('ecukur_dismissed_payout_notifs') || '[]');
+      const parsed = JSON.parse(localStorage.getItem('ecukur_dismissed_payout_notifs') || '[]');
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
   });
 
-  const handleDismissPayoutNotif = (notifKey) => {
+  const handleDismissPayoutNotif = (wd) => {
+    const keysToAdd = getPayoutNotifKeys(wd);
     setDismissedPayoutNotifs((prev) => {
-      const next = [...prev, notifKey];
+      const next = Array.from(new Set([...prev, ...keysToAdd]));
       try {
         localStorage.setItem('ecukur_dismissed_payout_notifs', JSON.stringify(next));
       } catch {}
@@ -478,25 +490,50 @@ export default function BarberDashboard() {
     });
   };
 
-  const latestPendingWd = useMemo(() => {
-    return (barber?.withdrawalsHistory || []).find(
-      (w) => w.status === 'Menunggu' || w.status === 'Menunggu Transfer'
-    );
+  const isPayoutDismissed = (wd) => {
+    if (!wd) return true;
+    const keys = getPayoutNotifKeys(wd);
+    return keys.some((k) => dismissedPayoutNotifs.includes(k));
+  };
+
+  // Hanya tampilkan 1 notifikasi penarikan paling baru saja (tidak menumpuk atau muncul ulang setelah ditutup)
+  const latestWithdrawalRecord = (barber?.withdrawalsHistory || [])[0] || null;
+  const latestPendingWd =
+    latestWithdrawalRecord &&
+    (latestWithdrawalRecord.status === 'Menunggu' || latestWithdrawalRecord.status === 'Menunggu Transfer')
+      ? latestWithdrawalRecord
+      : null;
+  const latestCompletedWd =
+    latestWithdrawalRecord &&
+    (latestWithdrawalRecord.status === 'Berhasil Ditransfer' || latestWithdrawalRecord.status === 'Selesai') &&
+    !isPayoutDismissed(latestWithdrawalRecord)
+      ? latestWithdrawalRecord
+      : null;
+  const latestRejectedWd =
+    latestWithdrawalRecord &&
+    (latestWithdrawalRecord.status === 'Ditolak / Dibatalkan' || latestWithdrawalRecord.status === 'Ditolak') &&
+    !isPayoutDismissed(latestWithdrawalRecord)
+      ? latestWithdrawalRecord
+      : null;
+
+  const pendingWithdrawalAmount = React.useMemo(() => {
+    return (barber?.withdrawalsHistory || [])
+      .filter((w) => w.status === 'Menunggu' || w.status === 'Menunggu Transfer')
+      .reduce((acc, w) => acc + (Number(w.amount) || 0), 0);
   }, [barber?.withdrawalsHistory]);
 
-  const latestCompletedWd = useMemo(() => {
-    return (barber?.withdrawalsHistory || []).find(
-      (w) => (w.status === 'Berhasil Ditransfer' || w.status === 'Selesai') &&
-        !dismissedPayoutNotifs.includes(w.id || w.referenceId)
-    );
-  }, [barber?.withdrawalsHistory, dismissedPayoutNotifs]);
+  const pendingSettlementQris = React.useMemo(() => {
+    return (barberBookings || [])
+      .filter(
+        (b) =>
+          String(b.paymentMethod || '').toUpperCase() === 'QRIS' &&
+          String(b.paymentStatus || '').toUpperCase() !== 'PAID' &&
+          !['CANCELLED', 'EXPIRED'].includes(String(b.status || '').toUpperCase())
+      )
+      .reduce((acc, b) => acc + (Number(b.price) || 0), 0);
+  }, [barberBookings]);
 
-  const latestRejectedWd = useMemo(() => {
-    return (barber?.withdrawalsHistory || []).find(
-      (w) => (w.status === 'Ditolak / Dibatalkan' || w.status === 'Ditolak') &&
-        !dismissedPayoutNotifs.includes(w.id || w.referenceId)
-    );
-  }, [barber?.withdrawalsHistory, dismissedPayoutNotifs]);
+  const settlementBalance = pendingSettlementQris + pendingWithdrawalAmount;
 
   // Hanya dana yang masuk via QRIS (Booking QRIS + Walk-In QRIS + Tip Kopi QRIS) yang masuk ke saldo platform & siap ditarik.
   // Pembayaran Tunai Walk-In dicatat ke omset bisnis tetapi uang fisiknya langsung diterima barber di tempat.
@@ -5396,25 +5433,6 @@ export default function BarberDashboard() {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {barber.features?.walkIn !== false && (
-                    <button
-                      type="button"
-                      onClick={handleOpenWalkInModal}
-                      className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-[#285844] border border-emerald-200 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer active:scale-95"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Catat Walk-In</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={handleExportCSV}
-                    className="px-3.5 py-2 bg-white hover:bg-neutral-50 text-neutral-700 border border-neutral-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer"
-                    title="Unduh laporan riwayat transaksi dalam format CSV"
-                  >
-                    <Download className="w-3.5 h-3.5 text-neutral-500" />
-                    <span>Ekspor CSV</span>
-                  </button>
                   <button
                     type="button"
                     onClick={handleExportPDF}
@@ -5423,14 +5441,6 @@ export default function BarberDashboard() {
                   >
                     <Printer className="w-3.5 h-3.5 text-neutral-500" />
                     <span>Laporan PDF</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleOpenWithdrawModal}
-                    className="px-4 py-2 bg-[#285844] hover:bg-[#1E4334] text-white rounded-xl text-xs font-semibold flex items-center gap-2 shadow-sm transition-all cursor-pointer"
-                  >
-                    <ArrowDownToLine className="w-4 h-4" />
-                    <span>Tarik Saldo</span>
                   </button>
                 </div>
               </div>
@@ -5494,7 +5504,7 @@ export default function BarberDashboard() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleDismissPayoutNotif(latestRejectedWd.id || latestRejectedWd.referenceId)}
+                    onClick={() => handleDismissPayoutNotif(latestRejectedWd)}
                     className="px-2.5 py-1 text-rose-700 hover:text-rose-900 hover:bg-rose-100/60 rounded-lg text-xs font-semibold cursor-pointer transition-colors shrink-0"
                     title="Tutup pemberitahuan ini"
                   >
@@ -5525,7 +5535,7 @@ export default function BarberDashboard() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleDismissPayoutNotif(latestCompletedWd.id || latestCompletedWd.referenceId)}
+                    onClick={() => handleDismissPayoutNotif(latestCompletedWd)}
                     className="px-2.5 py-1 text-emerald-700 hover:text-emerald-900 hover:bg-emerald-100/60 rounded-lg text-xs font-semibold cursor-pointer transition-colors shrink-0"
                     title="Tutup pemberitahuan ini"
                   >
@@ -5564,52 +5574,92 @@ export default function BarberDashboard() {
                 <div className="absolute -right-20 -top-20 w-64 h-64 bg-emerald-50/60 rounded-full blur-3xl pointer-events-none" />
                 <div className="absolute -left-20 -bottom-20 w-64 h-64 bg-amber-50/40 rounded-full blur-3xl pointer-events-none" />
 
-                <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-5 pb-6 border-b border-neutral-100">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-2">
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200/80 text-[11px] font-bold">
-                        <Wallet className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>Saldo QRIS Siap Ditarik</span>
-                      </span>
-                      <span className="text-[11px] text-neutral-400 font-medium">Dompet Platform</span>
+                <div className="relative space-y-4 pb-6 border-b border-neutral-100">
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                    {/* KIRI: SALDO BISA DITARIK */}
+                    <div className="lg:col-span-7 p-4 sm:p-5 rounded-2xl bg-emerald-50/40 border border-emerald-200/70 flex flex-col justify-between gap-4">
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100/80 text-emerald-900 border border-emerald-200 text-[11px] font-bold">
+                            <Wallet className="w-3.5 h-3.5 text-emerald-700" />
+                            <span>Saldo Bisa Ditarik</span>
+                          </span>
+                          <span className="text-[11px] text-emerald-800/80 font-medium">Lunas &amp; Terverifikasi</span>
+                        </div>
+
+                        <div className="flex items-baseline gap-2 pt-1">
+                          <h1 className="font-display font-black text-3xl sm:text-4xl text-[#171717] tracking-tight">
+                            {formatRupiah(availableBalance)}
+                          </h1>
+                        </div>
+                        <p className="text-xs text-neutral-600 leading-relaxed">
+                          Dana QRIS yang sudah lunas (Booking Online + Walk-In QRIS + Tip) dikurangi total penarikan. Uang tunai Walk-In langsung kamu pegang di tempat.
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <button
+                          type="button"
+                          onClick={handleOpenWithdrawModal}
+                          disabled={availableBalance < minWithdrawalLimit}
+                          className={`px-5 py-3 rounded-xl font-bold text-xs flex items-center gap-2 transition-all shadow-sm ${
+                            availableBalance >= minWithdrawalLimit
+                              ? 'bg-[#285844] hover:bg-[#1E4334] text-white cursor-pointer active:scale-95 shadow-emerald-900/10'
+                              : 'bg-white text-neutral-400 border border-neutral-200 cursor-not-allowed'
+                          }`}
+                        >
+                          <ArrowDownToLine className="w-4 h-4" />
+                          <span>
+                            {availableBalance >= minWithdrawalLimit
+                              ? 'Tarik Saldo Sekarang'
+                              : `Min. Tarik ${formatRupiah(minWithdrawalLimit)}`}
+                          </span>
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="flex items-baseline gap-2 pt-1">
-                      <h1 className="font-display font-black text-3xl sm:text-4xl text-[#171717] tracking-tight">
-                        {formatRupiah(availableBalance)}
-                      </h1>
-                    </div>
-                    <p className="text-xs text-neutral-500">
-                      Khusus omset QRIS (Online + Walk-In QRIS + Tip Kopi) dikurangi penarikan. Uang tunai Walk-In langsung kamu pegang di tempat.
-                    </p>
-                    <div className="pt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-semibold text-neutral-700">Total Omset Bisnis ({PERIOD_OPTIONS.find(p => p.id === statsFilterPeriod)?.label}):</span>
-                        <span className="font-mono font-bold text-emerald-800">{formatRupiah(statsCombinedRevenue)}</span>
+                    {/* KANAN: SALDO SETTLEMENT (TERTAHAN / PROSES) */}
+                    <div className="lg:col-span-5 p-4 sm:p-5 rounded-2xl bg-amber-50/40 border border-amber-200/80 flex flex-col justify-between gap-3">
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100/90 text-amber-900 border border-amber-200 text-[11px] font-bold">
+                            <Clock className="w-3.5 h-3.5 text-amber-700" />
+                            <span>Saldo Settlement</span>
+                          </span>
+                          <span className="text-[11px] text-amber-800/80 font-medium">Belum Bisa Ditarik</span>
+                        </div>
+                        <div className="font-display font-black text-2xl sm:text-3xl text-amber-950 tracking-tight pt-1">
+                          {formatRupiah(settlementBalance)}
+                        </div>
+                        <p className="text-[11px] text-amber-900/75 leading-snug">
+                          Dana yang masih dalam proses verifikasi QRIS atau sedang menunggu transfer penarikan oleh admin.
+                        </p>
                       </div>
-                      <div className="flex items-center gap-1.5 text-neutral-500">
-                        <span>• Tunai di Tempat:</span>
-                        <span className="font-mono font-semibold text-neutral-700">{formatRupiah(statsCashRevenue)}</span>
-                        <span>| QRIS:</span>
-                        <span className="font-mono font-semibold text-emerald-700">{formatRupiah(statsQrisRevenue)}</span>
+
+                      <div className="space-y-1.5 pt-2 border-t border-amber-200/70 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-amber-900/80">QRIS menunggu verifikasi</span>
+                          <span className="font-mono font-bold text-amber-950">{formatRupiah(pendingSettlementQris)}</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-amber-900/80">Penarikan diproses admin</span>
+                          <span className="font-mono font-bold text-amber-950">{formatRupiah(pendingWithdrawalAmount)}</span>
+                        </div>
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5 sm:justify-end shrink-0">
-                    <button
-                      type="button"
-                      onClick={handleOpenWithdrawModal}
-                      disabled={availableBalance < 20000}
-                      className={`px-5 py-3 rounded-xl font-bold text-xs flex items-center gap-2 transition-all shadow-sm ${
-                        availableBalance >= 20000
-                          ? 'bg-[#285844] hover:bg-[#1E4334] text-white cursor-pointer active:scale-95 shadow-emerald-900/10'
-                          : 'bg-neutral-100 text-neutral-400 border border-neutral-200 cursor-not-allowed'
-                      }`}
-                    >
-                      <ArrowDownToLine className="w-4 h-4" />
-                      <span>{availableBalance >= 20000 ? 'Tarik Saldo Sekarang' : 'Min. Tarik Rp 20.000'}</span>
-                    </button>
+                  <div className="pt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-semibold text-neutral-700">Total Omset Bisnis ({PERIOD_OPTIONS.find(p => p.id === statsFilterPeriod)?.label}):</span>
+                      <span className="font-mono font-bold text-emerald-800">{formatRupiah(statsCombinedRevenue)}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-neutral-500">
+                      <span>• Tunai di Tempat:</span>
+                      <span className="font-mono font-semibold text-neutral-700">{formatRupiah(statsCashRevenue)}</span>
+                      <span>| QRIS Lunas:</span>
+                      <span className="font-mono font-semibold text-emerald-700">{formatRupiah(statsQrisRevenue)}</span>
+                    </div>
                   </div>
                 </div>
 
