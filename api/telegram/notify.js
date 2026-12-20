@@ -268,6 +268,33 @@ export default async function handler(req, res) {
           ]
         };
       }
+    } else if (type === 'PAYMENT_CONFIRMATION') {
+      const cleanAmt = Number(amount) || 0;
+      const safeRef = String(referenceId || bookingId || 'N/A').trim();
+      const safeCbRef = safeRef.slice(0, 50);
+      textToSend =
+        `⏳ <b>[KONFIRMASI: PELANGGAN SUDAH TRANSFER]</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `• <b>Tipe:</b> ${escapeHtml(proofCategory || 'BOOKING')}${bookingMode ? ` (${escapeHtml(bookingMode)})` : ''}\n` +
+        `• <b>Nama:</b> ${escapeHtml(customerName || 'Pelanggan')}\n` +
+        (barberName ? `• <b>Barber:</b> ${escapeHtml(barberName)}\n` : '') +
+        (serviceName ? `• <b>Layanan:</b> ${escapeHtml(serviceName)}\n` : '') +
+        `• <b>Total Nominal:</b> <b>Rp ${cleanAmt.toLocaleString('id-ID')}</b>\n` +
+        `• <b>Ref / ID:</b> <code>${escapeHtml(safeRef)}</code>\n` +
+        `• <b>Waktu Konfirmasi:</b> ${nowStr} WIB\n` +
+        `━━━━━━━━━━━━━━━━━━━\n` +
+        `<i>Pelanggan menekan "Saya Sudah Transfer" tanpa lampiran foto. Cek mutasi masuk lalu klik Verif Lunas:</i>`;
+
+      if (safeRef !== 'N/A') {
+        replyMarkup = {
+          inline_keyboard: [
+            [
+              { text: '✅ Verif Lunas', callback_data: `cb_verif:${safeCbRef}` },
+              { text: '🔍 Cek Detail', callback_data: `cb_order:${safeCbRef}` }
+            ]
+          ]
+        };
+      }
     } else if (type === 'QRIS_CREATED') {
       const cleanAmt = Number(amount) || 0;
       textToSend =

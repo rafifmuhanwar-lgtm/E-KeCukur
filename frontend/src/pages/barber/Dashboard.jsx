@@ -54,6 +54,7 @@ import Logo from '../../components/Logo';
 import BarberBioLink from '../customer/BarberBioLink';
 import FreeMapPicker from '../../components/FreeMapPicker';
 import QrisProofUpload from '../../components/QrisProofUpload';
+import PaymentTimelineCard from '../../components/PaymentTimelineCard';
 import { compressImage } from '../../lib/imageUploader';
 import { getAppDomain } from '../../lib/domain';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
@@ -7697,85 +7698,42 @@ export default function BarberDashboard() {
               </div>
 
               {walkInQrisData ? (
-                <div className="p-6 space-y-4 text-center">
-                  {walkInQrisSuccess ? (
-                    <div className="py-6 space-y-3">
-                      <div className="w-14 h-14 mx-auto rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center">
-                        <CheckCircle2 className="w-8 h-8" />
-                      </div>
-                      <h4 className="font-display font-bold text-lg text-[#171717]">
-                        Pembayaran QRIS Berhasil!
-                      </h4>
-                      <p className="text-xs text-neutral-500">
-                        Dana telah tercatat di Laporan Omset dan masuk ke Saldo QRIS Siap Ditarik.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsWalkInModalOpen(false);
-                          setWalkInQrisData(null);
-                          setWalkInQrisSuccess(false);
-                        }}
-                        className="mt-2 w-full py-2.5 bg-[#285844] hover:bg-[#1E4334] text-white text-xs font-bold rounded-xl cursor-pointer"
-                      >
-                        Selesai & Tutup
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-3">
-                        <span className="text-[11px] font-medium text-emerald-800 block">
-                          Total Tagihan (termasuk kode unik {walkInQrisData.uniqueCode})
-                        </span>
-                        <span className="font-display font-black text-2xl text-[#171717]">
-                          {formatRupiah(walkInQrisData.totalAmount)}
-                        </span>
-                      </div>
-
-                      <div className="bg-white p-3 rounded-2xl border border-neutral-200 inline-block shadow-xs">
-                        <img
-                          src={walkInQrisData.qrisImageUrl}
-                          alt="QRIS Pembayaran Walk-In"
-                          className="w-56 h-56 object-contain mx-auto rounded-xl"
-                        />
-                      </div>
-
-                      <div className="flex items-center justify-center gap-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl py-2 px-3">
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        <span>Menunggu konfirmasi pembayaran QRIS otomatis...</span>
-                      </div>
-
-                      <QrisProofUpload
-                        referenceId={walkInQrisData.referenceId}
-                        bookingId={walkInQrisData.bookingId}
-                        type="WALK_IN_QRIS"
-                        customerName={walkInForm.customerName || 'Pelanggan Walk-In'}
-                        amount={walkInQrisData.totalAmount}
-                        onCheckStatus={async () => {
-                          if (!isSupabaseConfigured || !supabase || !walkInQrisData?.bookingId) return false;
-                          const { data } = await supabase
-                            .from('bookings')
-                            .select('booking_status, payment_status')
-                            .eq('id', walkInQrisData.bookingId)
-                            .maybeSingle();
-                          if (data && (data.payment_status === 'PAID' || data.booking_status === 'CONFIRMED' || data.booking_status === 'COMPLETED')) {
-                            setWalkInQrisSuccess(true);
-                            fetchBookingsFromSupabase(true);
-                            return true;
-                          }
-                          return false;
-                        }}
-                      />
-
-                      <button
-                        type="button"
-                        onClick={handleCloseWalkInModal}
-                        className="w-full py-2.5 text-xs font-semibold text-neutral-600 hover:bg-neutral-100 rounded-xl transition-colors cursor-pointer"
-                      >
-                        Batalkan Tagihan QRIS
-                      </button>
-                    </>
-                  )}
+                <div className="p-4 sm:p-5 max-h-[82vh] overflow-y-auto">
+                  <PaymentTimelineCard
+                    isPaid={walkInQrisSuccess}
+                    type="WALK_IN_QRIS"
+                    referenceId={walkInQrisData.referenceId}
+                    bookingId={walkInQrisData.bookingId}
+                    customerName={walkInForm.customerName || 'Pelanggan Walk-In'}
+                    barberName={barber?.name || 'Barbershop'}
+                    serviceName={walkInForm.serviceName || 'Layanan Walk-In'}
+                    totalAmount={walkInQrisData.totalAmount}
+                    uniqueCode={walkInQrisData.uniqueCode}
+                    qrisImageUrl={walkInQrisData.qrisImageUrl}
+                    expiresAt={walkInQrisData.expiresAt}
+                    cancelLabel="Batalkan Tagihan QRIS"
+                    onCancel={handleCloseWalkInModal}
+                    doneLabel="Selesai & Tutup"
+                    onDone={() => {
+                      setIsWalkInModalOpen(false);
+                      setWalkInQrisData(null);
+                      setWalkInQrisSuccess(false);
+                    }}
+                    onCheckStatus={async () => {
+                      if (!isSupabaseConfigured || !supabase || !walkInQrisData?.bookingId) return false;
+                      const { data } = await supabase
+                        .from('bookings')
+                        .select('booking_status, payment_status')
+                        .eq('id', walkInQrisData.bookingId)
+                        .maybeSingle();
+                      if (data && (data.payment_status === 'PAID' || data.booking_status === 'CONFIRMED' || data.booking_status === 'COMPLETED')) {
+                        setWalkInQrisSuccess(true);
+                        fetchBookingsFromSupabase(true);
+                        return true;
+                      }
+                      return false;
+                    }}
+                  />
                 </div>
               ) : (
                 <form onSubmit={handleSubmitWalkIn} className="p-6 space-y-4">

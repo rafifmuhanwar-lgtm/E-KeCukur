@@ -9,7 +9,6 @@ import {
   Check,
   Coffee,
   MapPin,
-  CheckCircle2,
   X,
   ChevronRight,
   MessageCircle,
@@ -60,6 +59,7 @@ import {
   buildGoogleMapsEmbedUrl
 } from '../../lib/locationMaps';
 import QrisProofUpload from '../../components/QrisProofUpload';
+import PaymentTimelineCard from '../../components/PaymentTimelineCard';
 
 const getJakartaDateKey = (date = new Date()) => {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -512,7 +512,6 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
   }, [authUser]);
   const [bookingSuccessData, setBookingSuccessData] = useState(null);
   const [bookingQrisData, setBookingQrisData] = useState(null);
-  const [copiedBookingAmount, setCopiedBookingAmount] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [availabilityRefreshTick, setAvailabilityRefreshTick] = useState(0);
   const [activeTicket, setActiveTicket] = useState(() => {
@@ -1187,9 +1186,21 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
       } catch { }
     }
 
-    setBookingQrisData({
+    const refId = `ECK-${bookingCode}-${uniqueCode}`;
+    const qrisImg = getDynamicQrisImageUrl(finalPrice);
+    const expiresAtIso = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const paymentCtx = {
+      type: 'BOOKING',
+      referenceId: refId,
       bookingId: resolvedId,
       ticketToken: saved.ticketToken,
+      barberId: barber.id,
+      barberName: barber.name,
+      serviceName: selectedService?.name || activeServices[0]?.name || 'Layanan Cukur',
+      date: selectedDate,
+      dateLabel: selectedDate ? formatDateKey(selectedDate, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : 'Hari Ini',
+      scheduleText: `${selectedDate ? formatDateKey(selectedDate, { day: 'numeric', month: 'short' }) : 'Hari Ini'} • ${selectedTime || '10:00'} WIB`,
+      time: selectedTime || '10:00',
       basePrice,
       servicePrice,
       shippingFee,
@@ -1201,9 +1212,19 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
       uniqueCode,
       totalAmount: finalPrice,
       customerName: customerName.trim(),
-      qrisImageUrl: getDynamicQrisImageUrl(finalPrice)
-    });
-    setBookingStep('qris');
+      qrisImageUrl: qrisImg,
+      expiresAt: expiresAtIso,
+      createdAtIso: new Date().toISOString(),
+      returnPath: `/${barber.slug || barber.id}`
+    };
+
+    try {
+      sessionStorage.setItem(`ecukur_payment_ctx_${refId}`, JSON.stringify(paymentCtx));
+    } catch {}
+
+    setBookingQrisData(paymentCtx);
+    setIsBookingOpen(false);
+    navigate(`/pembayaran/${encodeURIComponent(refId)}`, { state: { paymentCtx } });
   };
 
   const formatRupiah = (number) => {
@@ -2688,115 +2709,67 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                 </button>
               </div>
 
-              {/* ── STEP 1: QRIS PAYMENT SCREEN ── */}
+              {/* ── STEP 1: QRIS PAYMENT TIMELINE (SEMI-OTOMATIS ALA FLIP) ── */}
               {bookingStep === 'qris' && bookingQrisData ? (
-                <div className="space-y-4 text-center py-1">
-
-                  {/* Dynamic QRIS Image Container */}
-                  <div className="p-4 bg-neutral-50 rounded-2xl border border-neutral-200 text-center space-y-3">
-                    <div className="w-44 h-44 mx-auto rounded-2xl bg-white p-2.5 border border-neutral-200 flex items-center justify-center overflow-hidden shadow-xs">
-                      <img
-                        src={bookingQrisData.qrisImageUrl}
-                        alt="QRIS Dinamis E-CUKUR"
-                        className="w-full h-full object-contain"
-                      />
-                    </div>
-
-                    {/* Nominal Banner with Copy */}
-                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 text-center">
-                      <span className="text-[10px] font-semibold text-emerald-800 block">
-                        Total Nominal Otomatis (Termasuk 3 Digit Kode Unik):
-                      </span>
-                      <div className="flex items-center justify-center gap-2 mt-0.5">
-                        <span className="font-display font-extrabold text-lg text-[#285844] font-mono">
-                          Rp {Number(bookingQrisData.totalAmount || 0).toLocaleString('id-ID')}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            navigator.clipboard.writeText(String(bookingQrisData.totalAmount));
-                            setCopiedBookingAmount(true);
-                            setTimeout(() => setCopiedBookingAmount(false), 2000);
-                          }}
-                          className="px-2 py-0.5 text-[10px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-md flex items-center gap-1 cursor-pointer"
-                        >
-                          {copiedBookingAmount ? <Check className="w-3 h-3" /> : 'Salin'}
-                        </button>
-                      </div>
-                    </div>
-
-                    <p className="text-[11px] text-neutral-600 leading-relaxed px-1">
-                      Buka aplikasi <strong>BCA, Mandiri, GoPay, OVO, ShopeePay, atau DANA</strong> lalu scan barcode di atas. Nominal pembayaran akan langsung terisi otomatis!
-                    </p>
-                  </div>
-
-                  {/* Realtime waiting indicator */}
-                  <div className="flex items-center justify-center gap-2 py-1 text-xs text-neutral-500 font-medium">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-                    <span>Menunggu verifikasi pembayaran otomatis...</span>
-                  </div>
-
-                  <QrisProofUpload
-                    referenceId={bookingQrisData.referenceId}
-                    bookingId={bookingQrisData.bookingId}
-                    type="BOOKING"
-                    customerName={customerName || 'Pelanggan'}
-                    amount={bookingQrisData.totalAmount}
-                    isDark={theme.isDark}
-                    onCheckStatus={async () => {
-                      if (!isSupabaseConfigured) return false;
-                      const { booking: data } = await fetchBookingTracking(
-                        bookingQrisData.bookingId,
-                        bookingQrisData.ticketToken
-                      );
-                      if (data && (data.paymentStatus === 'PAID' || data.status === 'CONFIRMED')) {
-                        const successPayload = {
-                          id: bookingQrisData.bookingId,
-                          ticketToken: bookingQrisData.ticketToken,
-                          barberName: barber.name,
-                          barberId: barber.id,
-                          serviceName: selectedService?.name || data?.serviceName || activeServices[0]?.name || 'Layanan Cukur',
-                          date: (selectedDate ? formatDateKey(selectedDate, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : null) || data?.date || 'Hari Ini',
-                          time: selectedTime || (data?.startTime ? String(data.startTime).substring(0, 5) : (data?.time || '10:00')),
-                          price: bookingQrisData.basePrice || bookingQrisData.totalAmount || Number(data?.price) || 0,
-                          servicePrice: bookingQrisData.servicePrice ?? (bookingQrisData.basePrice || 0),
-                          shippingFee: bookingQrisData.shippingFee || 0,
-                          distanceKm: bookingQrisData.distanceKm ?? null,
-                          bookingMode: bookingQrisData.bookingMode || 'studio',
-                          customerAddress: bookingQrisData.customerAddress || '',
-                          customerLat: bookingQrisData.customerLat ?? null,
-                          customerLng: bookingQrisData.customerLng ?? null,
-                          paymentMethod: 'QRIS (Lunas Otomatis)',
-                          savedAt: Date.now()
-                        };
-                        setBookingSuccessData(successPayload);
-                        setActiveTicket(successPayload);
-                        try {
-                          if (typeof localStorage !== 'undefined') {
-                            localStorage.setItem('ecukur_active_ticket', JSON.stringify(successPayload));
-                          }
-                        } catch {}
-                        setBookingStep('success');
-                        return true;
-                      }
-                      return false;
-                    }}
-                  />
-
-                  <div className="pt-2">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await handleCancelPendingQris();
-                        setBookingQrisData(null);
-                        setBookingStep('form');
-                      }}
-                      className="w-full py-3 bg-neutral-100 hover:bg-neutral-200 text-neutral-600 font-semibold text-xs rounded-xl transition-all cursor-pointer"
-                    >
-                      Batalkan / Ubah Jadwal
-                    </button>
-                  </div>
-                </div>
+                <PaymentTimelineCard
+                  isPaid={false}
+                  type="BOOKING"
+                  referenceId={bookingQrisData.referenceId}
+                  bookingId={bookingQrisData.bookingId}
+                  customerName={customerName || 'Pelanggan'}
+                  barberName={barber.name}
+                  serviceName={selectedService?.name || activeServices[0]?.name || 'Layanan Cukur'}
+                  scheduleText={`${selectedDate ? formatDateKey(selectedDate, { day: 'numeric', month: 'short' }) : 'Hari Ini'} • ${selectedTime || '10:00'} WIB`}
+                  totalAmount={bookingQrisData.totalAmount}
+                  uniqueCode={bookingQrisData.uniqueCode}
+                  qrisImageUrl={bookingQrisData.qrisImageUrl}
+                  expiresAt={bookingQrisData.expiresAt}
+                  isDark={theme.isDark}
+                  cancelLabel="Batalkan / Ubah Jadwal"
+                  onCancel={async () => {
+                    await handleCancelPendingQris();
+                    setBookingQrisData(null);
+                    setBookingStep('form');
+                  }}
+                  onCheckStatus={async () => {
+                    if (!isSupabaseConfigured) return false;
+                    const { booking: data } = await fetchBookingTracking(
+                      bookingQrisData.bookingId,
+                      bookingQrisData.ticketToken
+                    );
+                    if (data && (data.paymentStatus === 'PAID' || data.status === 'CONFIRMED')) {
+                      const successPayload = {
+                        id: bookingQrisData.bookingId,
+                        ticketToken: bookingQrisData.ticketToken,
+                        barberName: barber.name,
+                        barberId: barber.id,
+                        serviceName: selectedService?.name || data?.serviceName || activeServices[0]?.name || 'Layanan Cukur',
+                        date: (selectedDate ? formatDateKey(selectedDate, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : null) || data?.date || 'Hari Ini',
+                        time: selectedTime || (data?.startTime ? String(data.startTime).substring(0, 5) : (data?.time || '10:00')),
+                        price: bookingQrisData.basePrice || bookingQrisData.totalAmount || Number(data?.price) || 0,
+                        servicePrice: bookingQrisData.servicePrice ?? (bookingQrisData.basePrice || 0),
+                        shippingFee: bookingQrisData.shippingFee || 0,
+                        distanceKm: bookingQrisData.distanceKm ?? null,
+                        bookingMode: bookingQrisData.bookingMode || 'studio',
+                        customerAddress: bookingQrisData.customerAddress || '',
+                        customerLat: bookingQrisData.customerLat ?? null,
+                        customerLng: bookingQrisData.customerLng ?? null,
+                        paymentMethod: 'QRIS (Terverifikasi)',
+                        savedAt: Date.now()
+                      };
+                      setBookingSuccessData(successPayload);
+                      setActiveTicket(successPayload);
+                      try {
+                        if (typeof localStorage !== 'undefined') {
+                          localStorage.setItem('ecukur_active_ticket', JSON.stringify(successPayload));
+                        }
+                      } catch {}
+                      setBookingStep('success');
+                      return true;
+                    }
+                    return false;
+                  }}
+                />
               ) : bookingStep === 'success' && bookingSuccessData ? (() => {
                 const shortSuccessId = bookingSuccessData.bookingCode || (
                   String(bookingSuccessData.id).startsWith('ECU-')
@@ -2806,84 +2779,34 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                 const displayTime = bookingSuccessData.time || selectedTime || '10:00';
 
                 return (
-                  /* ── STEP 2: BOOKING SUCCESS TICKET ── */
-                  <div className="space-y-4 text-center py-2">
-                    <div className="w-14 h-14 rounded-2xl bg-[#D9E5DC] text-[#285844] flex items-center justify-center mx-auto shadow-2xs">
-                      <CheckCircle2 className="w-8 h-8" />
-                    </div>
-                    <div>
-                      <span className="px-3 py-1 rounded-full text-xs font-mono font-bold uppercase tracking-wider bg-[#D9E5DC] text-[#285844] inline-block shadow-3xs">
-                        ID: {shortSuccessId}
-                      </span>
-                      <h4 className="font-display font-black text-xl text-[#171717] mt-2.5">
-                        Jadwal Cukur Terdaftar!
-                      </h4>
-                      <p className="text-xs text-neutral-500 mt-1">
-                        Data booking kamu telah terverifikasi dan masuk ke sistem barber.
-                      </p>
-                    </div>
-
-                    {/* Summary Card */}
-                    <div className="p-4 bg-neutral-50 rounded-2xl border border-neutral-200 text-left text-xs space-y-2.5">
-                      <div className="flex justify-between items-center">
-                        <span className="text-neutral-500">Nama Pemesan:</span>
-                        <strong className="text-[#171717] font-bold">{bookingSuccessData.customerName}</strong>
-                      </div>
-                      <div className="flex justify-between items-center">
-                        <span className="text-neutral-500">Layanan:</span>
-                        <strong className="text-[#171717] font-semibold">{bookingSuccessData.serviceName}</strong>
-                      </div>
-                      {bookingSuccessData.capsterName && (
-                        <div className="flex justify-between items-center">
-                          <span className="text-neutral-500">Capster:</span>
-                          <strong className="text-[#171717] font-semibold">{bookingSuccessData.capsterName}</strong>
-                        </div>
-                      )}
-                      <div className="flex justify-between items-center">
-                        <span className="text-neutral-500">Waktu Kedatangan:</span>
-                        <strong className="text-[#285844] font-bold">{bookingSuccessData.date} • {displayTime} WIB</strong>
-                      </div>
-                      <div className="flex justify-between items-center">
-                        <span className="text-neutral-500">Metode:</span>
-                        <strong className="text-emerald-700 font-semibold">{bookingSuccessData.paymentMethod || 'QRIS (Lunas Otomatis)'}</strong>
-                      </div>
-                      {bookingSuccessData.bookingMode === 'home_service' && (
-                        <>
-                          <div className="flex justify-between items-start gap-2">
-                            <span className="text-neutral-500 shrink-0">Lokasi Panggilan:</span>
-                            <strong className="text-neutral-800 text-right font-medium">{bookingSuccessData.customerAddress || '-'}</strong>
-                          </div>
-                          {Number(bookingSuccessData.shippingFee || 0) > 0 && (
-                            <div className="flex justify-between items-center">
-                              <span className="text-neutral-500">Ongkir ({bookingSuccessData.distanceKm} km):</span>
-                              <strong className="font-mono text-amber-800 font-semibold">{formatRupiah(bookingSuccessData.shippingFee)}</strong>
-                            </div>
-                          )}
-                        </>
-                      )}
-                      <div className="flex justify-between items-center border-t border-neutral-200 pt-2.5">
-                        <span className="text-neutral-500 font-medium">Total Tarif:</span>
-                        <strong className="font-mono text-sm font-extrabold text-[#285844]">{formatRupiah(bookingSuccessData.price)}</strong>
-                      </div>
-                    </div>
-                    <div className="space-y-2 pt-1">
+                  /* ── STEP 2: STRUK BERHASIL & E-TIKET DIGITAL ── */
+                  <PaymentTimelineCard
+                    isPaid={true}
+                    type="BOOKING"
+                    referenceId={shortSuccessId}
+                    bookingId={bookingSuccessData.id}
+                    customerName={bookingSuccessData.customerName || customerName || 'Pelanggan'}
+                    barberName={bookingSuccessData.barberName || barber.name}
+                    serviceName={bookingSuccessData.serviceName || 'Layanan Cukur'}
+                    scheduleText={`${bookingSuccessData.date} • ${displayTime} WIB`}
+                    totalAmount={bookingSuccessData.price || 0}
+                    doneLabel="Kembali ke Profil Barber"
+                    onDone={() => {
+                      setIsBookingOpen(false);
+                      setBookingSuccessData(null);
+                      setBookingQrisData(null);
+                      setBookingStep('form');
+                    }}
+                    primaryActionNode={
                       <Link
                         to={`/tiket/${bookingSuccessData.id}#t=${encodeURIComponent(bookingSuccessData.ticketToken || '')}`}
-                        className="w-full py-3.5 bg-[#285844] hover:bg-[#1E4334] text-white font-bold text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 text-center cursor-pointer active:scale-98"
+                        className="w-full py-3 bg-[#285844] hover:bg-[#1E4334] text-white font-bold text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 text-center cursor-pointer active:scale-98"
                       >
                         <Ticket className="w-4 h-4 text-emerald-300" />
                         <span>Buka & Simpan E-Tiket Digital</span>
                       </Link>
-
-                      <button
-                        type="button"
-                        onClick={() => { setIsBookingOpen(false); setBookingSuccessData(null); setBookingQrisData(null); setBookingStep('form'); }}
-                        className="w-full py-2.5 text-neutral-500 hover:text-neutral-700 font-semibold text-xs rounded-xl transition-colors cursor-pointer"
-                      >
-                        Tutup
-                      </button>
-                    </div>
-                  </div>
+                    }
+                  />
                 );
               })() : (
                 /* ── STEP 3: BOOKING FORM ── */

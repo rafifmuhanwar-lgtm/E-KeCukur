@@ -1,6 +1,5 @@
 import React, { useRef, useState } from 'react';
 import { UploadCloud, CheckCircle2, RefreshCw, AlertCircle } from 'lucide-react';
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { compressImage } from '../lib/imageUploader';
 
 export default function QrisProofUpload({
@@ -10,9 +9,12 @@ export default function QrisProofUpload({
   customerName = 'Pelanggan',
   amount = 0,
   onCheckStatus,
+  onProofSent,
+  defaultExpanded = false,
+  compact = false,
   isDark = false
 }) {
-  const [showUploadBox, setShowUploadBox] = useState(false);
+  const [showUploadBox, setShowUploadBox] = useState(defaultExpanded);
   const [checking, setChecking] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [sent, setSent] = useState(false);
@@ -22,7 +24,7 @@ export default function QrisProofUpload({
 
   const handleCheck = async () => {
     if (typeof onCheckStatus !== 'function') {
-      setNotice('Pembayaran belum terdeteksi otomatis. Anda dapat mengirim bukti transfer di bawah agar diverifikasi admin.');
+      setNotice('Pembayaran belum terdeteksi otomatis. Silakan kirim bukti transfer agar segera dicek admin.');
       setShowUploadBox(true);
       return;
     }
@@ -33,11 +35,11 @@ export default function QrisProofUpload({
     try {
       const isPaidNow = await onCheckStatus();
       if (!isPaidNow) {
-        setNotice('Pembayaran belum terdeteksi otomatis. Anda dapat mengirim bukti transfer di bawah agar diverifikasi admin.');
+        setNotice('Pembayaran masih menunggu verifikasi. Kirim screenshot bukti transfer di bawah untuk mempercepat pengecekan.');
         setShowUploadBox(true);
       }
     } catch {
-      setNotice('Pembayaran belum terdeteksi otomatis. Silakan kirim bukti transfer di bawah untuk dicek admin.');
+      setNotice('Status belum terkonfirmasi otomatis. Silakan kirim screenshot bukti transfer untuk dicek admin.');
       setShowUploadBox(true);
     } finally {
       setChecking(false);
@@ -54,39 +56,14 @@ export default function QrisProofUpload({
     setNotice('');
 
     try {
-      // 1. Kompres gambar sekecil mungkin (maks 720px, JPEG quality 0.55 -> ~30-70 KB) namun tetap terbaca jelas
+      // Kompres langsung di browser agar ringan & cepat terkirim langsung ke Telegram (tanpa disimpan di Supabase Storage)
       const compressed = await compressImage(file, {
         maxDimension: 720,
-        quality: 0.55,
+        quality: 0.6,
         cropSquare: false,
         format: 'image/jpeg'
       });
 
-      // 2. Coba upload ke Supabase Storage terlebih dahulu (bucket 'avatars' folder 'proofs/')
-      let proofUrl = null;
-      if (isSupabaseConfigured && supabase && compressed?.blob) {
-        try {
-          const cleanRef = String(referenceId || bookingId || 'proof').replace(/[^a-zA-Z0-9_-]/g, '');
-          const filePath = `proofs/proof-${cleanRef}-${Date.now()}.jpg`;
-          const { data: upData, error: upErr } = await supabase.storage
-            .from('avatars')
-            .upload(filePath, compressed.blob, {
-              contentType: 'image/jpeg',
-              upsert: true
-            });
-
-          if (!upErr && upData) {
-            const { data: pubData } = supabase.storage.from('avatars').getPublicUrl(filePath);
-            if (pubData?.publicUrl) {
-              proofUrl = pubData.publicUrl;
-            }
-          }
-        } catch {
-          // Lanjut fallback base64 super-kompres jika Storage RLS menolak anon
-        }
-      }
-
-      // 3. Kirim notifikasi ke Telegram Admin (via proofUrl jika berhasil masuk Storage, atau dataUrl super-kompres)
       const res = await fetch('/api/telegram/notify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -97,8 +74,7 @@ export default function QrisProofUpload({
           bookingId,
           customerName,
           amount,
-          proofUrl,
-          imageBase64: proofUrl ? undefined : compressed.dataUrl
+          imageBase64: compressed.dataUrl
         })
       });
 
@@ -109,6 +85,9 @@ export default function QrisProofUpload({
 
       setSent(true);
       setNotice('');
+      if (typeof onProofSent === 'function') {
+        onProofSent();
+      }
     } catch (err) {
       setErrorMsg(err?.message || 'Gagal mengirim bukti transfer. Coba lagi.');
     } finally {
@@ -121,37 +100,39 @@ export default function QrisProofUpload({
       {notice && (
         <div className={`px-3 py-2 rounded-xl text-[11px] font-medium text-left flex items-start gap-2 border ${
           isDark
-            ? 'bg-amber-950/60 border-amber-500/30 text-amber-200'
-            : 'bg-[#17212B] border-neutral-700 text-white'
+            ? 'bg-neutral-900 border-neutral-700 text-neutral-100'
+            : 'bg-[#171717] border-neutral-800 text-white'
         }`}>
-          <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+          <AlertCircle className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
           <span>{notice}</span>
         </div>
       )}
 
-      <div className="flex items-center justify-center gap-2 text-[11px] flex-wrap">
-        <button
-          type="button"
-          onClick={handleCheck}
-          disabled={checking}
-          className={`underline font-semibold cursor-pointer disabled:opacity-50 ${
-            isDark ? 'text-neutral-200 hover:text-white' : 'text-neutral-700 hover:text-black'
-          }`}
-        >
-          {checking ? 'Mengecek...' : 'Cek Status Pembayaran'}
-        </button>
-        <span className="text-neutral-400">•</span>
-        <button
-          type="button"
-          onClick={() => setShowUploadBox((prev) => !prev)}
-          className="font-semibold text-amber-600 hover:text-amber-700 cursor-pointer"
-        >
-          {showUploadBox ? 'Sembunyikan Upload Bukti' : 'Kendala? Upload Bukti Bayar'}
-        </button>
-      </div>
+      {!compact && (
+        <div className="flex items-center justify-center gap-2 text-[11px] flex-wrap">
+          <button
+            type="button"
+            onClick={handleCheck}
+            disabled={checking}
+            className={`underline font-semibold cursor-pointer disabled:opacity-50 ${
+              isDark ? 'text-neutral-200 hover:text-white' : 'text-neutral-700 hover:text-black'
+            }`}
+          >
+            {checking ? 'Mengecek...' : 'Cek Status Pembayaran'}
+          </button>
+          <span className="text-neutral-400">•</span>
+          <button
+            type="button"
+            onClick={() => setShowUploadBox((prev) => !prev)}
+            className="font-semibold text-[#285844] hover:text-[#1E4334] cursor-pointer"
+          >
+            {showUploadBox ? 'Sembunyikan Upload Bukti' : 'Upload Bukti Transfer'}
+          </button>
+        </div>
+      )}
 
-      {showUploadBox && (
-        <div className={`p-3 rounded-2xl border text-center space-y-2.5 ${
+      {(showUploadBox || compact) && (
+        <div className={`p-3 rounded-2xl border text-center space-y-2 ${
           isDark
             ? 'bg-white/5 border-white/15 text-neutral-200'
             : 'bg-neutral-50 border-neutral-200 text-neutral-700'
@@ -165,30 +146,30 @@ export default function QrisProofUpload({
           />
 
           {sent ? (
-            <div className="py-2 space-y-1">
-              <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-600">
+            <div className="py-1.5 space-y-1">
+              <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700">
                 <CheckCircle2 className="w-4 h-4" />
-                <span>Bukti Transfer Terkirim ke Admin!</span>
+                <span>Bukti terkirim ke admin</span>
               </div>
               <p className="text-[10.5px] opacity-80">
-                Mohon tunggu sebentar, admin sedang mengecek bukti Anda. Halaman ini akan otomatis lanjut setelah diverifikasi.
+                Halaman ini akan otomatis lanjut setelah pembayaran dikonfirmasi.
               </p>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="text-[10.5px] underline font-semibold opacity-75 hover:opacity-100 cursor-pointer pt-1"
+                className="text-[10.5px] underline font-semibold opacity-75 hover:opacity-100 cursor-pointer pt-0.5"
               >
                 Kirim ulang foto lain
               </button>
             </div>
           ) : (
             <>
-              <p className="text-[11px] leading-snug">
-                Sudah transfer tapi belum terdeteksi? Unggah screenshot bukti transfer Anda untuk verifikasi admin:
+              <p className="text-[11px] leading-snug text-neutral-600">
+                Lampirkan screenshot bukti transfer (langsung diteruskan ke admin, tidak disimpan di server):
               </p>
 
               {errorMsg && (
-                <p className="text-[10.5px] text-red-500 font-semibold">{errorMsg}</p>
+                <p className="text-[10.5px] text-red-600 font-semibold">{errorMsg}</p>
               )}
 
               <button
@@ -197,8 +178,8 @@ export default function QrisProofUpload({
                 onClick={() => fileInputRef.current?.click()}
                 className={`w-full py-2.5 px-3 rounded-xl border border-dashed text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60 ${
                   isDark
-                    ? 'border-amber-400/50 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300'
-                    : 'border-amber-400 bg-white hover:bg-amber-50/60 text-amber-700'
+                    ? 'border-neutral-500 bg-white/10 hover:bg-white/15 text-white'
+                    : 'border-[#285844]/40 bg-white hover:bg-[#285844]/5 text-[#285844]'
                 }`}
               >
                 {uploading ? (

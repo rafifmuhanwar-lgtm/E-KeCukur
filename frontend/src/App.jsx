@@ -3,6 +3,7 @@ import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-d
 import Home from './pages/Home';
 import Login from './pages/Login';
 import CustomerTicket from './pages/customer/Ticket';
+import PaymentStatus from './pages/customer/PaymentStatus';
 import BookingFlow from './pages/customer/BookingFlow';
 import BarberDashboard from './pages/barber/Dashboard';
 import AdminMasterDashboard from './pages/admin/Dashboard';
@@ -63,6 +64,7 @@ export default function App() {
           <Route path="/customer/bookings" element={<Navigate to="/" replace />} />
           <Route path="/tiket/:id" element={<CustomerTicket />} />
           <Route path="/ticket/:id" element={<CustomerTicket />} />
+          <Route path="/pembayaran/:referenceId" element={<PaymentStatus />} />
           <Route path="/messages" element={<Messages />} />
 
           {/* Legacy staff route redirects to Barber Studio Dashboard */}
