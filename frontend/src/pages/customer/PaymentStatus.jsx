@@ -782,6 +782,7 @@ export default function PaymentStatus() {
                 baseAmount={ctx.basePrice || 0}
                 uniqueCode={ctx.uniqueCode || null}
                 amount={ctx.totalAmount || 0}
+                qrisImageUrl={ctx.qrisImageUrl || ''}
                 onCheckStatus={checkStatusOnce}
                 onProofSent={handleProofSent}
                 defaultExpanded={hasSubmitted}

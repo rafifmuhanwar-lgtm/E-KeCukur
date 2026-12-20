@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { UploadCloud, CheckCircle2, RefreshCw, AlertCircle } from 'lucide-react';
+import { UploadCloud, CheckCircle2, RefreshCw, QrCode, Copy, Check, Download } from 'lucide-react';
 import { compressImage } from '../lib/imageUploader';
 
 export default function QrisProofUpload({
@@ -15,42 +15,36 @@ export default function QrisProofUpload({
   baseAmount = 0,
   uniqueCode = null,
   amount = 0,
-  onCheckStatus,
+  qrisImageUrl = '',
   onProofSent,
   defaultExpanded = false,
   compact = false,
   isDark = false
 }) {
   const [showUploadBox, setShowUploadBox] = useState(defaultExpanded);
-  const [checking, setChecking] = useState(false);
+  const [showQrisBox, setShowQrisBox] = useState(false);
+  const [copiedAmount, setCopiedAmount] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [sent, setSent] = useState(false);
-  const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const fileInputRef = useRef(null);
 
-  const handleCheck = async () => {
-    if (typeof onCheckStatus !== 'function') {
-      setNotice('Pembayaran belum terdeteksi otomatis. Silakan kirim bukti transfer agar segera dicek admin.');
-      setShowUploadBox(true);
-      return;
-    }
-
-    setChecking(true);
-    setErrorMsg('');
-    setNotice('');
+  const handleCopyAmount = async () => {
     try {
-      const isPaidNow = await onCheckStatus();
-      if (!isPaidNow) {
-        setNotice('Pembayaran masih menunggu verifikasi. Kirim screenshot bukti transfer di bawah untuk mempercepat pengecekan.');
-        setShowUploadBox(true);
-      }
-    } catch {
-      setNotice('Status belum terkonfirmasi otomatis. Silakan kirim screenshot bukti transfer untuk dicek admin.');
-      setShowUploadBox(true);
-    } finally {
-      setChecking(false);
-    }
+      await navigator.clipboard.writeText(String(amount || 0));
+      setCopiedAmount(true);
+      setTimeout(() => setCopiedAmount(false), 1800);
+    } catch {}
+  };
+
+  const handleDownloadQris = () => {
+    if (!qrisImageUrl) return;
+    const link = document.createElement('a');
+    link.href = qrisImageUrl;
+    link.download = `QRIS-ECUKUR-${referenceId || 'BAYAR'}.png`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   };
 
   const handleFileChange = async (e) => {
@@ -60,7 +54,6 @@ export default function QrisProofUpload({
 
     setUploading(true);
     setErrorMsg('');
-    setNotice('');
 
     try {
       // Kompres langsung di browser agar ringan & cepat terkirim langsung ke Telegram (tanpa disimpan di Supabase Storage)
@@ -98,7 +91,6 @@ export default function QrisProofUpload({
       }
 
       setSent(true);
-      setNotice('');
       if (typeof onProofSent === 'function') {
         onProofSent();
       }
@@ -111,37 +103,129 @@ export default function QrisProofUpload({
 
   return (
     <div className="space-y-2.5 pt-1 text-center">
-      {notice && (
-        <div className={`px-3 py-2 rounded-xl text-[11px] font-medium text-left flex items-start gap-2 border ${
-          isDark
-            ? 'bg-neutral-900 border-neutral-700 text-neutral-100'
-            : 'bg-[#171717] border-neutral-800 text-white'
-        }`}>
-          <AlertCircle className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
-          <span>{notice}</span>
+      {!compact && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setShowQrisBox((prev) => {
+                const next = !prev;
+                if (next) setShowUploadBox(false);
+                return next;
+              });
+            }}
+            className={`w-full py-2.5 px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+              showQrisBox
+                ? isDark
+                  ? 'border-[#285844] bg-[#285844]/25 text-white'
+                  : 'border-[#285844] bg-[#285844]/10 text-[#285844]'
+                : isDark
+                  ? 'border-white/15 bg-white/5 hover:bg-white/10 text-neutral-200'
+                  : 'border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700'
+            }`}
+          >
+            <QrCode className="w-3.5 h-3.5 shrink-0" />
+            <span>{showQrisBox ? 'Tutup QRIS' : 'Belum Bayar / Scan QRIS?'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowUploadBox((prev) => {
+                const next = !prev;
+                if (next) setShowQrisBox(false);
+                return next;
+              });
+            }}
+            className={`w-full py-2.5 px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+              showUploadBox
+                ? isDark
+                  ? 'border-white/30 bg-white/15 text-white'
+                  : 'border-neutral-400 bg-neutral-100 text-[#171717]'
+                : isDark
+                  ? 'border-white/15 bg-white/5 hover:bg-white/10 text-neutral-200'
+                  : 'border-neutral-200 bg-neutral-50 hover:bg-neutral-100 text-neutral-700'
+            }`}
+          >
+            {showUploadBox ? 'Tutup Bantuan' : 'Ada kendala saat bayar?'}
+          </button>
         </div>
       )}
 
-      {!compact && (
-        <div className="flex items-center justify-center gap-2 text-[11px] flex-wrap">
-          <button
-            type="button"
-            onClick={handleCheck}
-            disabled={checking}
-            className={`underline font-semibold cursor-pointer disabled:opacity-50 ${
-              isDark ? 'text-neutral-200 hover:text-white' : 'text-neutral-700 hover:text-black'
-            }`}
-          >
-            {checking ? 'Mengecek...' : 'Cek Status Pembayaran'}
-          </button>
-          <span className="text-neutral-400">•</span>
-          <button
-            type="button"
-            onClick={() => setShowUploadBox((prev) => !prev)}
-            className="font-semibold text-[#285844] hover:text-[#1E4334] cursor-pointer"
-          >
-            {showUploadBox ? 'Sembunyikan Upload Bukti' : 'Upload Bukti Transfer'}
-          </button>
+      {!compact && showQrisBox && (
+        <div className={`p-3.5 rounded-2xl border text-center space-y-3 ${
+          isDark
+            ? 'bg-white/5 border-white/15 text-neutral-200'
+            : 'bg-[#F7F6F2] border-neutral-200 text-neutral-700'
+        }`}>
+          {qrisImageUrl ? (
+            <div className="space-y-2.5">
+              <div className="w-44 h-44 mx-auto bg-white p-2.5 rounded-2xl border border-neutral-200 flex items-center justify-center shadow-xs">
+                <img
+                  src={qrisImageUrl}
+                  alt="QRIS Dinamis E-CUKUR"
+                  className="w-full h-full object-contain"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={handleDownloadQris}
+                className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                  isDark
+                    ? 'border-white/20 bg-white/10 hover:bg-white/15 text-white'
+                    : 'border-neutral-200 bg-white hover:bg-neutral-50 text-[#171717]'
+                }`}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Unduh QRIS</span>
+              </button>
+            </div>
+          ) : (
+            <p className={`text-[11px] leading-snug ${isDark ? 'text-neutral-300' : 'text-neutral-600'}`}>
+              Gambar QRIS tidak tersedia di panel ini. Silakan scan QRIS utama di layar pembayaran atau transfer sesuai nominal di bawah.
+            </p>
+          )}
+
+          {Number(amount || 0) > 0 && (
+            <div className={`px-3 py-2.5 rounded-xl border flex items-center justify-between gap-2 text-left ${
+              isDark ? 'bg-black/20 border-white/10' : 'bg-white border-neutral-200'
+            }`}>
+              <div className="min-w-0">
+                <span className={`text-[10.5px] block ${isDark ? 'text-neutral-400' : 'text-neutral-500'}`}>
+                  Nominal Persis
+                </span>
+                <span className={`font-mono font-extrabold text-sm block ${isDark ? 'text-white' : 'text-[#171717]'}`}>
+                  Rp {Number(amount || 0).toLocaleString('id-ID')}
+                </span>
+                {uniqueCode ? (
+                  <span className={`text-[10px] block ${isDark ? 'text-neutral-400' : 'text-neutral-500'}`}>
+                    Termasuk kode unik {uniqueCode}
+                  </span>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                onClick={handleCopyAmount}
+                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors ${
+                  isDark
+                    ? 'border-white/15 bg-white/10 hover:bg-white/15 text-white'
+                    : 'border-neutral-200 bg-neutral-50 hover:bg-neutral-100 text-neutral-700'
+                }`}
+              >
+                {copiedAmount ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedAmount ? 'Disalin' : 'Salin'}</span>
+              </button>
+            </div>
+          )}
+
+          <ol className={`text-[11px] text-left space-y-1 pl-4 list-decimal leading-snug ${
+            isDark ? 'text-neutral-300' : 'text-neutral-600'
+          }`}>
+            <li>Unduh atau screenshot kode QRIS di atas.</li>
+            <li>Buka aplikasi m-banking/e-wallet lalu pilih <strong>Scan QRIS</strong>.</li>
+            <li>Pastikan nominal sesuai hingga digit terakhir, lalu selesaikan pembayaran.</li>
+          </ol>
         </div>
       )}
 
@@ -179,7 +263,7 @@ export default function QrisProofUpload({
           ) : (
             <>
               <p className="text-[11px] leading-snug text-neutral-600">
-                Lampirkan screenshot bukti transfer (langsung diteruskan ke admin, tidak disimpan di server):
+                Lampirkan screenshot bukti transfer:
               </p>
 
               {errorMsg && (

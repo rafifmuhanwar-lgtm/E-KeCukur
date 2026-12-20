@@ -623,6 +623,7 @@ export default function PaymentTimelineCard({
             scheduleText={scheduleText}
             uniqueCode={uniqueCode}
             amount={totalAmount}
+            qrisImageUrl={qrisImageUrl}
             onCheckStatus={onCheckStatus}
             onProofSent={handleProofSent}
             defaultExpanded={hasSubmitted}
