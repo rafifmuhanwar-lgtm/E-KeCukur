@@ -6986,7 +6986,12 @@ export default function BarberDashboard() {
                         referenceId={upgradeQrisData.referenceId}
                         type={upgradeQrisData.type || 'PLAN'}
                         customerName={barber?.name || 'Owner Barber'}
-                        amount={upgradeQrisData.totalAmount}
+                        barberName={barber?.name || ''}
+                        serviceName={`${isBarberPlan || isCapsterPlan ? 'Perpanjangan' : 'Aktivasi'} ${upgradeTargetPlan === 'barber' ? 'Barber Studio' : 'Capster Pro'} (${upgradeQrisData.durationMonths || 1} Bulan)`}
+                        baseAmount={upgradeQrisData.baseAmount || upgradeQrisData.amount || 0}
+                        uniqueCode={upgradeQrisData.uniqueCode || null}
+                        amount={upgradeQrisData.totalAmount || upgradeQrisData.amount || 0}
+                        qrisImageUrl={upgradeQrisData.qrisImageUrl || upgradeQrisData.qrImageUrl || getDynamicQrisImageUrl(upgradeQrisData.totalAmount || 49000)}
                         onCheckStatus={async () => {
                           if (!isSupabaseConfigured || !supabase || !upgradeQrisData?.referenceId) return false;
                           const { data } = await supabase

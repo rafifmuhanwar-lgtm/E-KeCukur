@@ -3316,7 +3316,12 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                           referenceId={effectiveTipQrisData.referenceId}
                           type="TIP"
                           customerName={tipperName || 'Pelanggan'}
+                          barberName={barber?.name || ''}
+                          serviceName="Tip / Apresiasi"
+                          baseAmount={effectiveTipQrisData.amount || 0}
+                          uniqueCode={effectiveTipQrisData.uniqueCode || null}
                           amount={effectiveTipQrisData.totalAmount}
+                          qrisImageUrl={effectiveTipQrisData.qrisImageUrl || getDynamicQrisImageUrl(effectiveTipQrisData.totalAmount)}
                           isDark={theme.isDark}
                           onCheckStatus={async () => {
                             if (!effectiveTipQrisData.referenceId) return false;
