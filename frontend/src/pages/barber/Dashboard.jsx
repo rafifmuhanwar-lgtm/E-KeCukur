@@ -516,28 +516,68 @@ export default function BarberDashboard() {
       ? latestWithdrawalRecord
       : null;
 
+  // Sistem Settlement H+1:
+  // - Transaksi QRIS & Tip yang LUNAS hari ini masuk ke Saldo Settlement (otomatis cair besok / H+1).
+  // - Transaksi QRIS & Tip dari kemarin & sebelumnya (txDate < today) masuk ke Saldo Bisa Ditarik.
+  // - Pembayaran Tunai Walk-In langsung diterima barber di tempat (tidak masuk saldo platform).
+  const todayLocalKey = new Date(nowTimestamp).toLocaleDateString('en-CA');
+
+  const {
+    settledQrisBookingRevenue,
+    todayQrisBookingRevenue,
+    settledTipRevenue,
+    todayTipRevenue
+  } = React.useMemo(() => {
+    const toLocalDayKey = (raw) => {
+      if (!raw) return '';
+      if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) {
+        return raw.trim();
+      }
+      const d = new Date(raw);
+      if (Number.isNaN(d.getTime())) return '';
+      return d.toLocaleDateString('en-CA');
+    };
+
+    let settledQris = 0;
+    let todayQris = 0;
+    qrisPaidBookings.forEach((b) => {
+      const amt = Number(b.price) || 0;
+      const key = toLocalDayKey(b.paidAt || b.createdAt || b.date);
+      if (key && key >= todayLocalKey) {
+        todayQris += amt;
+      } else {
+        settledQris += amt;
+      }
+    });
+
+    let settledTips = 0;
+    let todayTips = 0;
+    tipsList.forEach((t) => {
+      const amt = Number(t.amount) || 0;
+      const key = toLocalDayKey(t.date || t.createdAt);
+      if (key && key >= todayLocalKey) {
+        todayTips += amt;
+      } else {
+        settledTips += amt;
+      }
+    });
+
+    return {
+      settledQrisBookingRevenue: settledQris,
+      todayQrisBookingRevenue: todayQris,
+      settledTipRevenue: settledTips,
+      todayTipRevenue: todayTips
+    };
+  }, [qrisPaidBookings, tipsList, todayLocalKey]);
+
   const pendingWithdrawalAmount = React.useMemo(() => {
     return (barber?.withdrawalsHistory || [])
       .filter((w) => w.status === 'Menunggu' || w.status === 'Menunggu Transfer')
       .reduce((acc, w) => acc + (Number(w.amount) || 0), 0);
   }, [barber?.withdrawalsHistory]);
 
-  const pendingSettlementQris = React.useMemo(() => {
-    return (barberBookings || [])
-      .filter(
-        (b) =>
-          String(b.paymentMethod || '').toUpperCase() === 'QRIS' &&
-          String(b.paymentStatus || '').toUpperCase() !== 'PAID' &&
-          !['CANCELLED', 'EXPIRED'].includes(String(b.status || '').toUpperCase())
-      )
-      .reduce((acc, b) => acc + (Number(b.price) || 0), 0);
-  }, [barberBookings]);
-
-  const settlementBalance = pendingSettlementQris + pendingWithdrawalAmount;
-
-  // Hanya dana yang masuk via QRIS (Booking QRIS + Walk-In QRIS + Tip Kopi QRIS) yang masuk ke saldo platform & siap ditarik.
-  // Pembayaran Tunai Walk-In dicatat ke omset bisnis tetapi uang fisiknya langsung diterima barber di tempat.
-  const availableBalance = Math.max(0, totalQrisBookingRevenue + totalTipRevenue - totalWithdrawn);
+  const settlementBalance = todayQrisBookingRevenue + todayTipRevenue;
+  const availableBalance = Math.max(0, settledQrisBookingRevenue + settledTipRevenue - totalWithdrawn);
 
   // Gabungan Aktivitas Transaksi Masuk Lengkap (Online + Walk-In + Tip Kopi)
   const allCombinedTransactions = React.useMemo(() => {
@@ -5584,7 +5624,7 @@ export default function BarberDashboard() {
                             <Wallet className="w-3.5 h-3.5 text-emerald-700" />
                             <span>Saldo Bisa Ditarik</span>
                           </span>
-                          <span className="text-[11px] text-emerald-800/80 font-medium">Lunas &amp; Terverifikasi</span>
+                          <span className="text-[11px] text-emerald-800/80 font-medium">Sudah Settled (H+1)</span>
                         </div>
 
                         <div className="flex items-baseline gap-2 pt-1">
@@ -5593,7 +5633,7 @@ export default function BarberDashboard() {
                           </h1>
                         </div>
                         <p className="text-xs text-neutral-600 leading-relaxed">
-                          Dana QRIS yang sudah lunas (Booking Online + Walk-In QRIS + Tip) dikurangi total penarikan. Uang tunai Walk-In langsung kamu pegang di tempat.
+                          Omset QRIS &amp; Tip dari hari sebelumnya yang sudah melewati H+1 dikurangi total penarikan. Uang tunai Walk-In langsung kamu pegang di tempat.
                         </p>
                       </div>
 
@@ -5618,33 +5658,39 @@ export default function BarberDashboard() {
                       </div>
                     </div>
 
-                    {/* KANAN: SALDO SETTLEMENT (TERTAHAN / PROSES) */}
+                    {/* KANAN: SALDO SETTLEMENT H+1 (CAIR BESOK) */}
                     <div className="lg:col-span-5 p-4 sm:p-5 rounded-2xl bg-amber-50/40 border border-amber-200/80 flex flex-col justify-between gap-3">
                       <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100/90 text-amber-900 border border-amber-200 text-[11px] font-bold">
                             <Clock className="w-3.5 h-3.5 text-amber-700" />
-                            <span>Saldo Settlement</span>
+                            <span>Saldo Settlement (H+1)</span>
                           </span>
-                          <span className="text-[11px] text-amber-800/80 font-medium">Belum Bisa Ditarik</span>
+                          <span className="text-[11px] text-amber-800/80 font-medium">Cair Besok</span>
                         </div>
                         <div className="font-display font-black text-2xl sm:text-3xl text-amber-950 tracking-tight pt-1">
                           {formatRupiah(settlementBalance)}
                         </div>
                         <p className="text-[11px] text-amber-900/75 leading-snug">
-                          Dana yang masih dalam proses verifikasi QRIS atau sedang menunggu transfer penarikan oleh admin.
+                          Dana QRIS &amp; Tip yang lunas hari ini akan otomatis pindah ke <strong>Saldo Bisa Ditarik</strong> besok (H+1).
                         </p>
                       </div>
 
                       <div className="space-y-1.5 pt-2 border-t border-amber-200/70 text-[11px]">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-amber-900/80">QRIS menunggu verifikasi</span>
-                          <span className="font-mono font-bold text-amber-950">{formatRupiah(pendingSettlementQris)}</span>
+                          <span className="text-amber-900/80">Booking &amp; Walk-In QRIS hari ini</span>
+                          <span className="font-mono font-bold text-amber-950">{formatRupiah(todayQrisBookingRevenue)}</span>
                         </div>
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-amber-900/80">Penarikan diproses admin</span>
-                          <span className="font-mono font-bold text-amber-950">{formatRupiah(pendingWithdrawalAmount)}</span>
+                          <span className="text-amber-900/80">Tip kopi hari ini</span>
+                          <span className="font-mono font-bold text-amber-950">{formatRupiah(todayTipRevenue)}</span>
                         </div>
+                        {pendingWithdrawalAmount > 0 && (
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-amber-200/50">
+                            <span className="text-amber-900/80">Penarikan diproses admin</span>
+                            <span className="font-mono font-bold text-amber-950">{formatRupiah(pendingWithdrawalAmount)}</span>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
