@@ -427,10 +427,6 @@ export default function BarberDashboard() {
     return paidBookings.filter(b => b.paymentMethod === 'QRIS');
   }, [paidBookings]);
 
-  const totalQrisBookingRevenue = React.useMemo(() => {
-    return qrisPaidBookings.reduce((sum, b) => sum + (Number(b.price) || 0), 0);
-  }, [qrisPaidBookings]);
-
   const tipsList = React.useMemo(() => {
     return Array.isArray(barber?.tipsHistory) ? barber.tipsHistory : [];
   }, [barber]);
@@ -449,10 +445,6 @@ export default function BarberDashboard() {
       return (now - tipTime) <= twentyFourHoursMs && (now - tipTime) >= 0;
     }).length;
   }, [tipsList, nowTimestamp]);
-
-  const totalTipRevenue = React.useMemo(() => {
-    return tipsList.reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
-  }, [tipsList]);
 
   const totalWithdrawn = React.useMemo(() => {
     return (barber?.withdrawalsHistory || [])
@@ -1816,36 +1808,6 @@ export default function BarberDashboard() {
     setUpgradeQrisData(null);
     setUpgradeSuccess(false);
     navigate(`/pembayaran/${encodeURIComponent(paymentData.referenceId)}`, { state: { paymentCtx } });
-  };
-
-  const handleExportCSV = () => {
-    if (!allCombinedTransactions || allCombinedTransactions.length === 0) {
-      showToast('Belum ada data transaksi untuk diekspor');
-      return;
-    }
-
-    const headers = ['ID Transaksi', 'Tanggal & Waktu', 'Sumber', 'Tipe', 'Metode Bayar', 'Deskripsi / Layanan', 'Nama Pelanggan', 'Nominal (Rp)', 'Status'];
-    const rows = allCombinedTransactions.map(tx => [
-      `"${tx.id}"`,
-      `"${new Date(tx.date).toLocaleString('id-ID')}"`,
-      `"${tx.source || 'Online'}"`,
-      `"${tx.badge || tx.type}"`,
-      `"${tx.paymentMethod || 'QRIS'}"`,
-      `"${(tx.title || '').replace(/"/g, '""')}"`,
-      `"${(tx.customerName || '').replace(/"/g, '""')}"`,
-      Number(tx.amount || 0),
-      `"${tx.status || 'Berhasil'}"`
-    ]);
-
-    const csvContent = 'data:text/csv;charset=utf-8,\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `laporan_transaksi_${barber.slug || 'barber'}_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    showToast('✓ Laporan keuangan berhasil diunduh (CSV)');
   };
 
   // ─── CETAK / SIMPAN LAPORAN PDF BERSIH (A4) ───

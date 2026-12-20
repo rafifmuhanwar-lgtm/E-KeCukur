@@ -884,7 +884,6 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
   }, [tipperName]);
   const [tipperMessage, setTipperMessage] = useState('');
   const [tipPaid, setTipPaid] = useState(false);
-  const [tipQrisData, setTipQrisData] = useState(null);
   const [tipQrisLoading, setTipQrisLoading] = useState(false);
   const [tipQrisError, setTipQrisError] = useState('');
   const [copiedTipAmount, setCopiedTipAmount] = useState(false);
@@ -961,7 +960,6 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
       try {
         sessionStorage.setItem(`ecukur_payment_ctx_${refId}`, JSON.stringify(paymentCtx));
       } catch {}
-      setTipQrisData(payment);
       setIsTippingOpen(false);
       navigate(`/pembayaran/${encodeURIComponent(refId)}`, { state: { paymentCtx } });
     } catch (error) {
