@@ -868,6 +868,10 @@ export default function BarberDashboard() {
       }
 
       if (!qrisPayload) {
+        if (!import.meta.env.DEV) {
+          showToast('Tagihan QRIS Walk-In gagal dibuat di server. Silakan coba lagi.');
+          return;
+        }
         const uniqueCode = Math.floor(100 + Math.random() * 899);
         const totalAmount = numericPrice + uniqueCode;
         const refId = `ECK-WALKIN-${Date.now().toString(36).toUpperCase()}-${uniqueCode}`;
@@ -1658,7 +1662,7 @@ export default function BarberDashboard() {
     };
   }, [upgradeQrisData?.referenceId, upgradeQrisData?.durationMonths, upgradeTargetPlan, selectedDurationMonths, barber?.id, barber?.features, barber?.planExpiresAt, updateBarber]);
 
-  const handleSwitchPlan = (targetPlan, durationMonths = selectedDurationMonths) => {
+  const handleSwitchPlan = async (targetPlan, durationMonths = selectedDurationMonths) => {
     if (targetPlan === 'free') {
       try {
         updateBarber(barber.id, { plan: 'free', planExpiresAt: null });
@@ -1675,74 +1679,63 @@ export default function BarberDashboard() {
     // Paket Berbayar dengan opsi multi-bulan & diskon
     const pricing = getPlanPrice(targetPlan, durationMonths);
     const basePrice = pricing.total;
-    const planType = targetPlan === 'barber' ? 'PLAN_BARBER' : 'PLAN_CAPSTER';
-    const uniqueCode = Math.floor(100 + Math.random() * 899);
-    const finalAmount = basePrice + uniqueCode;
-    const refId = `PLAN-${Date.now().toString(36).toUpperCase()}-${uniqueCode}`;
-    const qrImg = getDynamicQrisImageUrl(finalAmount);
+    const planType = `PLAN_${targetPlan.toUpperCase()}_${durationMonths}M`;
 
-    const paymentData = {
-      referenceId: refId,
-      type: planType,
-      barberId: barber.id,
-      customerName: barber.name || 'Owner Barber',
-      baseAmount: basePrice,
-      durationMonths,
-      uniqueCode,
-      totalAmount: finalAmount,
-      formattedTotal: `Rp ${Number(finalAmount || 0).toLocaleString('id-ID')}`,
-      qrisImageUrl: qrImg,
-      qrImageUrl: qrImg,
-      status: 'PENDING',
-      expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString()
-    };
+    let paymentData = null;
+    try {
+      const qrisRes = await createQrisPayment({
+        type: planType,
+        amount: basePrice,
+        barberId: barber.id,
+        customerName: barber.name || 'Owner Barber',
+        customerPhone: barber.phone || '',
+        months: durationMonths
+      });
+
+      if (!qrisRes?.success || !qrisRes?.payment) {
+        showToast(qrisRes?.message || qrisRes?.error || 'Tagihan QRIS paket gagal dibuat. Coba lagi sebentar.');
+        return;
+      }
+
+      paymentData = {
+        ...qrisRes.payment,
+        durationMonths,
+        qrisImageUrl: qrisRes.payment.qrisImageUrl || qrisRes.payment.qrImageUrl || getDynamicQrisImageUrl(qrisRes.payment.totalAmount || basePrice)
+      };
+    } catch (err) {
+      showToast(err?.message || 'Gagal menghubungi server pembayaran QRIS. Coba lagi.');
+      return;
+    }
 
     setUpgradeTargetPlan(targetPlan);
     setUpgradeQrisData(paymentData);
     setUpgradeSuccess(false);
 
-    // Simpan ke Supabase qris_payments jika terhubung
-    try {
-      if (isSupabaseConfigured && supabase) {
-        supabase.from('qris_payments').insert({
-          reference_id: refId,
-          type: planType,
-          barber_id: barber.id,
-          customer_name: barber.name || 'Owner Barber',
-          base_amount: basePrice,
-          unique_code: uniqueCode,
-          total_amount: finalAmount,
-          qris_image_url: qrImg,
-          status: 'PENDING',
-          expires_at: paymentData.expiresAt
-        }).then(() => {}).catch(() => {});
-      }
-    } catch {}
-
     const planLabel = `${isBarberPlan || isCapsterPlan ? 'Perpanjangan' : 'Aktivasi'} ${targetPlan === 'barber' ? 'Barber Studio' : 'Capster Pro'} (${durationMonths} Bulan)`;
     const paymentCtx = {
       type: planType,
-      referenceId: refId,
+      referenceId: paymentData.referenceId,
       barberId: barber.id,
       barberName: barber.name || 'Owner Barber',
       customerName: barber.name || 'Owner Barber',
+      customerPhone: barber.phone || '',
       serviceName: planLabel,
       scheduleText: `Masa aktif +${durationMonths} bulan`,
-      basePrice,
-      uniqueCode,
-      totalAmount: finalAmount,
-      qrisImageUrl: qrImg,
+      basePrice: paymentData.baseAmount || basePrice,
+      uniqueCode: paymentData.uniqueCode,
+      totalAmount: paymentData.totalAmount,
+      qrisImageUrl: paymentData.qrisImageUrl,
       expiresAt: paymentData.expiresAt,
       createdAtIso: new Date().toISOString(),
       returnPath: '/barber/dashboard'
     };
     try {
-      sessionStorage.setItem(`ecukur_payment_ctx_${refId}`, JSON.stringify(paymentCtx));
+      sessionStorage.setItem(`ecukur_payment_ctx_${paymentData.referenceId}`, JSON.stringify(paymentCtx));
     } catch {}
     setIsUpgradeModalOpen(false);
     setUpgradeQrisData(null);
     setUpgradeSuccess(false);
-    navigate(`/pembayaran/${encodeURIComponent(refId)}`, { state: { paymentCtx } });
+    navigate(`/pembayaran/${encodeURIComponent(paymentData.referenceId)}`, { state: { paymentCtx } });
   };
 
   const handleExportCSV = () => {

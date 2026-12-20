@@ -67,8 +67,9 @@ export default async function handler(req, res) {
     } = req.body || {};
 
     const paymentType = String(type).toUpperCase();
+    const isPlanPayment = /^PLAN_(BARBER|CAPSTER)(_\d+M)?$/.test(paymentType);
     const baseAmount = Number(amount);
-    if (!['BOOKING', 'TIP'].includes(paymentType) || !Number.isSafeInteger(baseAmount) || baseAmount <= 0) {
+    if (!(['BOOKING', 'TIP'].includes(paymentType) || isPlanPayment) || !Number.isSafeInteger(baseAmount) || baseAmount <= 0) {
       return res.status(400).json({ success: false, message: 'Tipe atau nominal pembayaran tidak valid.' });
     }
 
@@ -94,9 +95,14 @@ export default async function handler(req, res) {
         return res.status(409).json({ success: false, message: 'Booking tidak menunggu pembayaran.' });
       }
     }
-    if (paymentType === 'TIP') {
+    if (paymentType === 'TIP' || isPlanPayment) {
       if (!resolvedBarberId) {
-        return res.status(400).json({ success: false, message: 'ID barber diperlukan untuk pembayaran tip.' });
+        return res.status(400).json({
+          success: false,
+          message: isPlanPayment
+            ? 'ID barber diperlukan untuk pembayaran paket langganan.'
+            : 'ID barber diperlukan untuk pembayaran tip.'
+        });
       }
 
       const { data: barber, error: barberError } = await supabase
@@ -105,7 +111,12 @@ export default async function handler(req, res) {
         .eq('id', resolvedBarberId)
         .maybeSingle();
       if (barberError) throw barberError;
-      if (!barber) return res.status(404).json({ success: false, message: 'Barber penerima tip tidak ditemukan.' });
+      if (!barber) {
+        return res.status(404).json({
+          success: false,
+          message: isPlanPayment ? 'Akun barber tidak ditemukan.' : 'Barber penerima tip tidak ditemukan.'
+        });
+      }
       resolvedBarberId = barber.id;
     }
 
@@ -203,8 +214,8 @@ export default async function handler(req, res) {
             `━━━━━━━━━━━━━━━━━━━\n` +
             `• <b>Tipe:</b> ${paymentType}\n` +
             `• <b>Pelanggan:</b> ${String(customerName || 'Pelanggan').replace(/[<>&]/g, '')}\n` +
-            `• <b>Total Tagihan:</b> <b>Rp ${totalAmount.toLocaleString('id-ID')}</b>\n` +
-            `• <b>Ref QRIS:</b> <code>${referenceId}</code>\n` +
+            `• <b>Total Tagihan:</b> <b>Rp ${Number(payment.totalAmount || 0).toLocaleString('id-ID')}</b>\n` +
+            `• <b>Ref QRIS:</b> <code>${payment.referenceId}</code>\n` +
             `• <b>Waktu:</b> ${nowWib} WIB\n` +
             `━━━━━━━━━━━━━━━━━━━\n` +
             `<i>Menunggu pembayaran pelanggan (berlaku 15 menit).</i>`
