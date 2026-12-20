@@ -885,8 +885,31 @@ export default function BarberDashboard() {
         };
       }
 
-      setWalkInQrisData(qrisPayload);
+      const paymentCtx = {
+        type: 'WALK_IN_QRIS',
+        referenceId: qrisPayload.referenceId,
+        bookingId,
+        customerName: walkInForm.customerName || 'Pelanggan Walk-In',
+        barberName: barber?.name || 'Barbershop',
+        barberId: barber?.id || null,
+        serviceName: walkInForm.serviceName || 'Layanan Walk-In',
+        scheduleText: 'Walk-In Kasir POS',
+        bookingMode: 'walk_in',
+        basePrice: qrisPayload.baseAmount || numericPrice,
+        uniqueCode: qrisPayload.uniqueCode,
+        totalAmount: qrisPayload.totalAmount,
+        qrisImageUrl: qrisPayload.qrisImageUrl,
+        expiresAt: qrisPayload.expiresAt,
+        createdAtIso: new Date().toISOString(),
+        returnPath: '/barber/dashboard'
+      };
+      try {
+        sessionStorage.setItem(`ecukur_payment_ctx_${qrisPayload.referenceId}`, JSON.stringify(paymentCtx));
+      } catch {}
+      setIsWalkInModalOpen(false);
+      setWalkInQrisData(null);
       setWalkInQrisSuccess(false);
+      navigate(`/pembayaran/${encodeURIComponent(qrisPayload.referenceId)}`, { state: { paymentCtx } });
     } catch (err) {
       showToast(err?.message || 'Terjadi kesalahan saat membuat transaksi');
     } finally {
@@ -1695,6 +1718,31 @@ export default function BarberDashboard() {
         }).then(() => {}).catch(() => {});
       }
     } catch {}
+
+    const planLabel = `${isBarberPlan || isCapsterPlan ? 'Perpanjangan' : 'Aktivasi'} ${targetPlan === 'barber' ? 'Barber Studio' : 'Capster Pro'} (${durationMonths} Bulan)`;
+    const paymentCtx = {
+      type: planType,
+      referenceId: refId,
+      barberId: barber.id,
+      barberName: barber.name || 'Owner Barber',
+      customerName: barber.name || 'Owner Barber',
+      serviceName: planLabel,
+      scheduleText: `Masa aktif +${durationMonths} bulan`,
+      basePrice,
+      uniqueCode,
+      totalAmount: finalAmount,
+      qrisImageUrl: qrImg,
+      expiresAt: paymentData.expiresAt,
+      createdAtIso: new Date().toISOString(),
+      returnPath: '/barber/dashboard'
+    };
+    try {
+      sessionStorage.setItem(`ecukur_payment_ctx_${refId}`, JSON.stringify(paymentCtx));
+    } catch {}
+    setIsUpgradeModalOpen(false);
+    setUpgradeQrisData(null);
+    setUpgradeSuccess(false);
+    navigate(`/pembayaran/${encodeURIComponent(refId)}`, { state: { paymentCtx } });
   };
 
   const handleExportCSV = () => {

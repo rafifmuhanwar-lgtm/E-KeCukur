@@ -20,7 +20,7 @@ import { toPng } from 'html-to-image';
 import { RazorEMark } from '../../components/Logo';
 import LottieAnimation from '../../components/LottieAnimation';
 import QrisProofUpload from '../../components/QrisProofUpload';
-import { isSupabaseConfigured } from '../../lib/supabase';
+import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { fetchBookingTracking } from '../../lib/bookingTracking';
 import { checkQrisPaymentStatus } from '../../lib/qrisPayment';
 import { useStore } from '../../store';
@@ -161,10 +161,21 @@ export default function PaymentStatus() {
     }
   };
 
+  // Determine normalized payment category
+  const rawType = String(ctx?.type || 'BOOKING').toUpperCase();
+  const paymentCategory = rawType.startsWith('PLAN')
+    ? 'PLAN'
+    : rawType === 'WALK_IN_QRIS'
+      ? 'WALK_IN_QRIS'
+      : rawType === 'TIP'
+        ? 'TIP'
+        : 'BOOKING';
+
   // Realtime polling every 2.5 seconds
   const checkStatusOnce = async () => {
     if (!ctx) return false;
-    if (ctx.bookingId && ctx.ticketToken && isSupabaseConfigured) {
+    // 1. Booking pelanggan (via ticket tracking RPC)
+    if (paymentCategory === 'BOOKING' && ctx.bookingId && ctx.ticketToken && isSupabaseConfigured) {
       const { booking } = await fetchBookingTracking(ctx.bookingId, ctx.ticketToken);
       if (booking && (booking.paymentStatus === 'PAID' || booking.status === 'CONFIRMED' || booking.status === 'COMPLETED')) {
         markAsPaid();
@@ -177,8 +188,43 @@ export default function PaymentStatus() {
       }
       return false;
     }
+    // 2. Walk-in POS QRIS (check bookings table directly)
+    if (paymentCategory === 'WALK_IN_QRIS' && ctx.bookingId && isSupabaseConfigured && supabase) {
+      const { data } = await supabase
+        .from('bookings')
+        .select('booking_status, payment_status')
+        .eq('id', ctx.bookingId)
+        .maybeSingle();
+      if (data && (data.payment_status === 'PAID' || data.booking_status === 'CONFIRMED' || data.booking_status === 'COMPLETED')) {
+        markAsPaid();
+        return true;
+      }
+      if (data && ['CANCELLED', 'EXPIRED'].includes(String(data.booking_status || '').toUpperCase())) {
+        setLastUpdatedIso(new Date().toISOString());
+        setIsRejected(true);
+        return false;
+      }
+      return false;
+    }
+    // 3. Plan upgrade / Tip / fallback via qris_payments
     const targetRef = ctx.referenceId || referenceId;
     if (targetRef) {
+      if (paymentCategory === 'PLAN' && isSupabaseConfigured && supabase) {
+        const { data } = await supabase
+          .from('qris_payments')
+          .select('status')
+          .eq('reference_id', targetRef)
+          .maybeSingle();
+        if (data?.status === 'PAID') {
+          markAsPaid();
+          return true;
+        }
+        if (data && ['CANCELLED', 'EXPIRED'].includes(String(data.status || '').toUpperCase())) {
+          setLastUpdatedIso(new Date().toISOString());
+          setIsRejected(true);
+          return false;
+        }
+      }
       const res = await checkQrisPaymentStatus(targetRef);
       if (res?.success && res.status === 'PAID') {
         markAsPaid();
@@ -301,6 +347,239 @@ export default function PaymentStatus() {
     }
   };
 
+  const displayRef = String(ctx?.referenceId || referenceId || 'TRX');
+  const shortRef = displayRef.length > 20 ? `${displayRef.slice(0, 12)}…${displayRef.slice(-5)}` : displayRef;
+
+  const flowCopy = useMemo(() => {
+    const timeCreated = `${formatDateLongId(createdAtIso)} • ${formatTimeWib(createdAtIso)}`;
+    const timeConfirmed = confirmedAtIso ? `${formatDateLongId(confirmedAtIso)} • ${formatTimeWib(confirmedAtIso)}` : null;
+
+    if (paymentCategory === 'WALK_IN_QRIS') {
+      return {
+        badgeLabel: 'Walk-In POS',
+        processingTitle: hasSubmitted ? 'Pembayaran Walk-In diproses' : 'Menunggu scan QRIS Walk-In',
+        processingDesc: hasSubmitted
+          ? 'Mohon tunggu sebentar, sistem sedang mencocokkan mutasi kasir…'
+          : 'Minta pelanggan scan QRIS lalu konfirmasi setelah pembayaran masuk.',
+        paidTitle: 'Pembayaran Walk-In Lunas!',
+        paidDesc: 'Transaksi offline telah terverifikasi dan tercatat ke laporan kasir.',
+        backLabel: 'Kembali ke Dashboard POS',
+        cancelLabel: 'Batalkan Tagihan QRIS',
+        rejectedDesc: 'Admin belum menemukan dana masuk untuk tagihan Walk-In ini, atau tagihan telah dibatalkan.',
+        steps: [
+          {
+            key: 'created',
+            title: 'Tagihan kasir dibuat',
+            time: timeCreated,
+            desc: 'Nominal layanan walk-in dan kode unik siap dibayar.',
+            state: 'done'
+          },
+          {
+            key: 'waiting',
+            title: 'Pelanggan scan QRIS',
+            time: timeCreated,
+            desc: hasSubmitted ? 'QRIS telah ditampilkan ke pelanggan.' : 'Arahkan pelanggan untuk scan QRIS di bawah.',
+            state: hasSubmitted ? 'done' : 'active'
+          },
+          {
+            key: 'received',
+            title: 'Pembayaran diterima',
+            time: timeConfirmed,
+            desc: proofSentAtIso
+              ? 'Bukti bayar pelanggan telah dikirim ke admin.'
+              : confirmedAtIso
+                ? 'Menunggu konfirmasi mutasi kasir...'
+                : 'Klik "Saya Sudah Transfer" setelah pelanggan membayar.',
+            state: proofSentAtIso ? 'done' : confirmedAtIso ? 'active' : 'pending'
+          },
+          {
+            key: 'verified',
+            title: 'Verifikasi nominal & mutasi',
+            time: null,
+            desc: hasSubmitted ? 'Admin sedang mencocokkan nominal dengan mutasi.' : 'Belum selesai.',
+            state: hasSubmitted ? 'active' : 'pending'
+          },
+          {
+            key: 'completed',
+            title: 'Tercatat di laporan POS',
+            time: null,
+            desc: 'Transaksi akan otomatis masuk ke statistik dashboard barber.',
+            state: 'pending'
+          }
+        ]
+      };
+    }
+
+    if (paymentCategory === 'PLAN') {
+      return {
+        badgeLabel: 'Langganan Paket',
+        processingTitle: hasSubmitted ? 'Aktivasi Paket sedang diproses' : 'Menunggu pembayaran paket',
+        processingDesc: hasSubmitted
+          ? 'Tim kami sedang memverifikasi pembayaran untuk mengaktifkan paket Anda…'
+          : 'Scan QRIS sesuai nominal tepat termasuk kode unik untuk aktivasi.',
+        paidTitle: 'Paket Berhasil Diaktifkan!',
+        paidDesc: 'Terima kasih! Masa aktif langganan akun barber Anda telah diperpanjang.',
+        backLabel: 'Kembali ke Dashboard Barber',
+        cancelLabel: 'Batalkan / Ganti Paket',
+        rejectedDesc: 'Pembayaran paket belum ditemukan oleh admin atau tagihan telah dibatalkan.',
+        steps: [
+          {
+            key: 'created',
+            title: 'Permintaan paket dibuat',
+            time: timeCreated,
+            desc: ctx?.serviceName || 'Rincian paket langganan berhasil disiapkan.',
+            state: 'done'
+          },
+          {
+            key: 'waiting',
+            title: 'Menunggu transfer QRIS paket',
+            time: timeCreated,
+            desc: hasSubmitted ? 'Instruksi QRIS paket telah ditampilkan.' : 'Transfer persis hingga 3 digit kode unik terakhir.',
+            state: hasSubmitted ? 'done' : 'active'
+          },
+          {
+            key: 'received',
+            title: 'Pembayaran diterima',
+            time: timeConfirmed,
+            desc: proofSentAtIso
+              ? 'Bukti transfer paket telah dikirim ke admin.'
+              : confirmedAtIso
+                ? 'Menunggu pemeriksaan mutasi paket...'
+                : 'Klik "Saya Sudah Transfer" setelah selesai membayar.',
+            state: proofSentAtIso ? 'done' : confirmedAtIso ? 'active' : 'pending'
+          },
+          {
+            key: 'verified',
+            title: 'Verifikasi & aktivasi langganan',
+            time: null,
+            desc: hasSubmitted ? 'Admin sedang mencocokkan mutasi & memperpanjang masa aktif.' : 'Belum selesai.',
+            state: hasSubmitted ? 'active' : 'pending'
+          },
+          {
+            key: 'completed',
+            title: 'Paket aktif di akun Anda',
+            time: null,
+            desc: 'Fitur paket langsung terbuka penuh setelah verifikasi selesai.',
+            state: 'pending'
+          }
+        ]
+      };
+    }
+
+    if (paymentCategory === 'TIP') {
+      return {
+        badgeLabel: 'Tip / Apresiasi',
+        processingTitle: hasSubmitted ? 'Tip Anda sedang diproses' : 'Menunggu pembayaran Tip QRIS',
+        processingDesc: hasSubmitted
+          ? 'Mohon tunggu sebentar, sistem sedang memverifikasi apresiasi Anda…'
+          : 'Scan QRIS untuk mengirimkan tip kepada barber pilihan Anda.',
+        paidTitle: 'Terima Kasih atas Tipnya!',
+        paidDesc: 'Apresiasi Anda sudah terverifikasi dan diteruskan ke barber.',
+        backLabel: 'Kembali ke Profil Barber',
+        cancelLabel: 'Batalkan Tip',
+        rejectedDesc: 'Dana tip belum ditemukan oleh admin atau transaksi telah dibatalkan.',
+        steps: [
+          {
+            key: 'created',
+            title: 'Nominal tip dipilih',
+            time: timeCreated,
+            desc: ctx?.serviceName || 'Apresiasi untuk barber berhasil dibuat.',
+            state: 'done'
+          },
+          {
+            key: 'waiting',
+            title: 'Menunggu scan QRIS tip',
+            time: timeCreated,
+            desc: hasSubmitted ? 'QRIS tip telah ditampilkan.' : 'Silakan selesaikan transfer melalui QRIS.',
+            state: hasSubmitted ? 'done' : 'active'
+          },
+          {
+            key: 'received',
+            title: 'Tip diterima',
+            time: timeConfirmed,
+            desc: proofSentAtIso
+              ? 'Bukti transfer tip telah dikirim ke admin.'
+              : confirmedAtIso
+                ? 'Menunggu konfirmasi mutasi tip...'
+                : 'Klik "Saya Sudah Transfer" setelah membayar.',
+            state: proofSentAtIso ? 'done' : confirmedAtIso ? 'active' : 'pending'
+          },
+          {
+            key: 'verified',
+            title: 'Verifikasi & pencatatan saldo',
+            time: null,
+            desc: hasSubmitted ? 'Nominal tip sedang dicocokkan untuk masuk ke saldo barber.' : 'Belum selesai.',
+            state: hasSubmitted ? 'active' : 'pending'
+          },
+          {
+            key: 'completed',
+            title: 'Tip masuk ke barber',
+            time: null,
+            desc: 'Tanda terima apresiasi akan tampil di halaman ini.',
+            state: 'pending'
+          }
+        ]
+      };
+    }
+
+    // Default: BOOKING
+    return {
+      badgeLabel: 'Booking Jadwal',
+      processingTitle: hasSubmitted ? 'Pembayaran Booking diproses' : 'Menunggu pembayaran Booking',
+      processingDesc: hasSubmitted
+        ? 'Mohon tunggu beberapa saat, sistem sedang memeriksa mutasi untuk mengaktifkan E-Tiket…'
+        : 'Scan QRIS lalu konfirmasi setelah selesai transfer untuk mengunci jadwal.',
+      paidTitle: 'Booking Berhasil!',
+      paidDesc: 'E-Tiket digital Anda sudah aktif dan jadwal telah dikonfirmasi.',
+      backLabel: 'Kembali ke Beranda',
+      cancelLabel: 'Batalkan / Ubah Jadwal',
+      rejectedDesc: 'Admin belum menemukan dana masuk untuk booking ini, atau jadwal telah dibatalkan.',
+      steps: [
+        {
+          key: 'created',
+          title: 'Pesanan booking dibuat',
+          time: timeCreated,
+          desc: 'Detail jadwal dan nominal booking berhasil dibuat.',
+          state: 'done'
+        },
+        {
+          key: 'waiting',
+          title: 'Menunggu pembayaran QRIS',
+          time: timeCreated,
+          desc: hasSubmitted ? 'Instruksi QRIS telah ditampilkan.' : 'Silakan lakukan pembayaran melalui QRIS.',
+          state: hasSubmitted ? 'done' : 'active'
+        },
+        {
+          key: 'received',
+          title: 'Pembayaran diterima',
+          time: timeConfirmed,
+          desc: proofSentAtIso
+            ? 'Bukti transfer telah diteruskan ke admin.'
+            : confirmedAtIso
+              ? 'Menunggu konfirmasi dari sistem...'
+              : 'Klik "Saya Sudah Transfer" setelah membayar.',
+          state: proofSentAtIso ? 'done' : confirmedAtIso ? 'active' : 'pending'
+        },
+        {
+          key: 'verified',
+          title: 'Verifikasi & penerbitan E-Tiket',
+          time: null,
+          desc: hasSubmitted ? 'Nominal dan referensi transaksi akan dicocokkan.' : 'Belum selesai.',
+          state: hasSubmitted ? 'active' : 'pending'
+        },
+        {
+          key: 'completed',
+          title: 'Booking terkonfirmasi',
+          time: null,
+          desc: 'E-Tiket dan bukti pembayaran akan tersedia di sini.',
+          state: 'pending'
+        }
+      ]
+    };
+  }, [paymentCategory, createdAtIso, confirmedAtIso, proofSentAtIso, hasSubmitted, ctx?.serviceName]);
+
+  const steps = flowCopy.steps;
+
   if (!ctx) {
     return (
       <div className="min-h-screen bg-[#171717] text-white flex flex-col items-center justify-center px-6 text-center">
@@ -320,53 +599,6 @@ export default function PaymentStatus() {
       </div>
     );
   }
-
-  const displayRef = String(ctx.referenceId || referenceId || 'TRX');
-  const shortRef = displayRef.length > 20 ? `${displayRef.slice(0, 12)}…${displayRef.slice(-5)}` : displayRef;
-
-  const steps = [
-    {
-      key: 'created',
-      title: 'Transaksi dibuat',
-      time: `${formatDateLongId(createdAtIso)} • ${formatTimeWib(createdAtIso)}`,
-      desc: 'Detail pembayaran berhasil dibuat.',
-      state: 'done'
-    },
-    {
-      key: 'waiting',
-      title: 'Menunggu pembayaran',
-      time: `${formatDateLongId(createdAtIso)} • ${formatTimeWib(createdAtIso)}`,
-      desc: hasSubmitted ? 'Instruksi QRIS telah ditampilkan.' : 'Silakan lakukan pembayaran melalui QRIS.',
-      state: hasSubmitted ? 'done' : 'active'
-    },
-    {
-      key: 'received',
-      title: 'Pembayaran diterima',
-      time: confirmedAtIso ? `${formatDateLongId(confirmedAtIso)} • ${formatTimeWib(confirmedAtIso)}` : null,
-      desc: proofSentAtIso
-        ? 'Bukti transfer telah diteruskan ke admin.'
-        : confirmedAtIso
-          ? 'Menunggu konfirmasi dari sistem...'
-          : 'Klik "Saya Sudah Transfer" setelah membayar.',
-      state: proofSentAtIso ? 'done' : confirmedAtIso ? 'active' : 'pending'
-    },
-    {
-      key: 'verified',
-      title: 'Pembayaran diverifikasi',
-      time: null,
-      desc: hasSubmitted
-        ? 'Nominal dan referensi transaksi akan dicocokkan.'
-        : 'Belum selesai.',
-      state: hasSubmitted ? 'active' : 'pending'
-    },
-    {
-      key: 'completed',
-      title: 'Transaksi selesai',
-      time: null,
-      desc: 'Bukti pembayaran akan tersedia di sini.',
-      state: 'pending'
-    }
-  ];
 
   return (
     <div className="min-h-screen bg-[#171717] flex justify-center font-sans antialiased">
@@ -413,7 +645,7 @@ export default function PaymentStatus() {
                 Pembayaran Belum Ditemukan
               </h1>
               <p className="text-xs text-neutral-300 mt-1.5 max-w-[270px] mx-auto leading-relaxed">
-                Admin belum menemukan dana masuk untuk transaksi ini, atau tagihan telah dibatalkan.
+                {flowCopy.rejectedDesc}
               </p>
             </div>
 
@@ -474,10 +706,10 @@ export default function PaymentStatus() {
                 animate={{ opacity: 1, y: 0 }}
                 className="font-display font-extrabold text-2xl tracking-tight mt-1"
               >
-                Pembayaran Berhasil!
+                {flowCopy.paidTitle}
               </motion.h1>
               <p className="text-xs text-neutral-300 mt-1.5 max-w-[260px] mx-auto leading-relaxed">
-                Terima kasih, transaksi Anda sudah berhasil diproses dan terverifikasi.
+                {flowCopy.paidDesc}
               </p>
             </div>
 
@@ -565,7 +797,7 @@ export default function PaymentStatus() {
                   onClick={() => navigate(ctx.returnPath || '/')}
                   className="w-full py-3 bg-white hover:bg-neutral-50 border border-neutral-300 text-[#171717] font-semibold text-xs rounded-2xl transition-colors cursor-pointer"
                 >
-                  Kembali ke Beranda
+                  {flowCopy.backLabel}
                 </button>
               </div>
             </div>
@@ -593,13 +825,14 @@ export default function PaymentStatus() {
                   />
                 </div>
                 <div className="min-w-0">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-[10px] font-bold tracking-wide text-emerald-300 uppercase mb-1.5">
+                    {flowCopy.badgeLabel}
+                  </span>
                   <h1 className="font-display font-extrabold text-base leading-snug">
-                    {hasSubmitted ? 'Pembayaran Anda sedang diproses' : 'Menunggu pembayaran QRIS'}
+                    {flowCopy.processingTitle}
                   </h1>
                   <p className="text-xs text-neutral-300 mt-1 leading-snug">
-                    {hasSubmitted
-                      ? 'Mohon tunggu beberapa saat, sistem sedang memeriksa mutasi…'
-                      : 'Scan QRIS lalu konfirmasi setelah selesai transfer.'}
+                    {flowCopy.processingDesc}
                   </p>
                 </div>
               </div>
@@ -821,7 +1054,7 @@ export default function PaymentStatus() {
                 onClick={handleCancelAndBack}
                 className="w-full py-3 bg-neutral-100 hover:bg-neutral-200 text-neutral-600 font-semibold text-xs rounded-2xl transition-colors cursor-pointer"
               >
-                Batalkan / Ubah Jadwal
+                {flowCopy.cancelLabel}
               </button>
             </div>
           </div>

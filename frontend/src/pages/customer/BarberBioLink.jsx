@@ -3312,27 +3312,64 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                       )}
 
                       {!effectiveTipQrisData.isDirectCapster && (
-                        <QrisProofUpload
-                          referenceId={effectiveTipQrisData.referenceId}
-                          type="TIP"
-                          customerName={tipperName || 'Pelanggan'}
-                          barberName={barber?.name || ''}
-                          serviceName="Tip / Apresiasi"
-                          baseAmount={effectiveTipQrisData.amount || 0}
-                          uniqueCode={effectiveTipQrisData.uniqueCode || null}
-                          amount={effectiveTipQrisData.totalAmount}
-                          qrisImageUrl={effectiveTipQrisData.qrisImageUrl || getDynamicQrisImageUrl(effectiveTipQrisData.totalAmount)}
-                          isDark={theme.isDark}
-                          onCheckStatus={async () => {
-                            if (!effectiveTipQrisData.referenceId) return false;
-                            const statusRes = await checkQrisPaymentStatus(effectiveTipQrisData.referenceId);
-                            if (statusRes?.success && statusRes.status === 'PAID') {
-                              setTipPaid(true);
-                              return true;
-                            }
-                            return false;
-                          }}
-                        />
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const refId = effectiveTipQrisData.referenceId;
+                              if (!refId) return;
+                              const qrImg = effectiveTipQrisData.qrisImageUrl || getDynamicQrisImageUrl(effectiveTipQrisData.totalAmount);
+                              const paymentCtx = {
+                                type: 'TIP',
+                                referenceId: refId,
+                                barberId: barber?.id || barberId || null,
+                                barberName: barber?.name || 'Barber E-CUKUR',
+                                customerName: (tipperName || '').trim() || 'Pelanggan',
+                                serviceName: selectedTipCapster?.name
+                                  ? `Tip untuk ${selectedTipCapster.name}`
+                                  : 'Tip / Apresiasi',
+                                scheduleText: 'Apresiasi Online',
+                                basePrice: effectiveTipQrisData.amount || tipAmount || 0,
+                                uniqueCode: effectiveTipQrisData.uniqueCode || null,
+                                totalAmount: effectiveTipQrisData.totalAmount || 0,
+                                qrisImageUrl: qrImg,
+                                expiresAt: effectiveTipQrisData.expiresAt || new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+                                createdAtIso: new Date().toISOString(),
+                                returnPath: window.location.pathname
+                              };
+                              try {
+                                sessionStorage.setItem(`ecukur_payment_ctx_${refId}`, JSON.stringify(paymentCtx));
+                              } catch {}
+                              setIsTippingOpen(false);
+                              navigate(`/pembayaran/${encodeURIComponent(refId)}`, { state: { paymentCtx } });
+                            }}
+                            className={`w-full py-2.5 rounded-xl ${theme.accentBg} ${theme.accentText} text-xs font-bold cursor-pointer transition-transform active:scale-95`}
+                          >
+                            Lanjut ke Halaman Pembayaran
+                          </button>
+
+                          <QrisProofUpload
+                            referenceId={effectiveTipQrisData.referenceId}
+                            type="TIP"
+                            customerName={tipperName || 'Pelanggan'}
+                            barberName={barber?.name || ''}
+                            serviceName="Tip / Apresiasi"
+                            baseAmount={effectiveTipQrisData.amount || 0}
+                            uniqueCode={effectiveTipQrisData.uniqueCode || null}
+                            amount={effectiveTipQrisData.totalAmount}
+                            qrisImageUrl={effectiveTipQrisData.qrisImageUrl || getDynamicQrisImageUrl(effectiveTipQrisData.totalAmount)}
+                            isDark={theme.isDark}
+                            onCheckStatus={async () => {
+                              if (!effectiveTipQrisData.referenceId) return false;
+                              const statusRes = await checkQrisPaymentStatus(effectiveTipQrisData.referenceId);
+                              if (statusRes?.success && statusRes.status === 'PAID') {
+                                setTipPaid(true);
+                                return true;
+                              }
+                              return false;
+                            }}
+                          />
+                        </>
                       )}
 
                     </div>
