@@ -1540,8 +1540,9 @@ export default function Home() {
 
             <div className="mt-5 flex justify-center">
               <a
-                href="/Guide-Book-Mitra-E-KeCukur.pdf"
-                download="Guide-Book-Mitra-E-KeCukur.pdf"
+                href="https://drive.google.com/file/d/1dPWr2JAgysyHugo50jTE4Cr6nTtmrn-N/view?usp=sharing"
+                target="_blank"
+                rel="noopener noreferrer"
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/25 text-white text-xs font-semibold transition-all"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -1577,8 +1578,9 @@ export default function Home() {
               <li><a href="#faq" className="hover:text-white transition-colors">Pertanyaan Umum (FAQ)</a></li>
               <li>
                 <a
-                  href="/Guide-Book-Mitra-E-KeCukur.pdf"
-                  download="Guide-Book-Mitra-E-KeCukur.pdf"
+                  href="https://drive.google.com/file/d/1dPWr2JAgysyHugo50jTE4Cr6nTtmrn-N/view?usp=sharing"
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 text-emerald-300 hover:text-white transition-colors font-semibold"
                 >
                   <Download className="w-3 h-3" />
