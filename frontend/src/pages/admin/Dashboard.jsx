@@ -3520,7 +3520,7 @@ export default function AdminMasterDashboard() {
                   <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200 grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div>
                       <span className="text-neutral-500 block text-[10px]">Merchant Terdaftar:</span>
-                      <strong className="text-neutral-900 text-xs">Bayar Via Qris, Konter</strong>
+                      <strong className="text-neutral-900 text-xs">Bayar Via Qris, Komputer</strong>
                       <span className="text-neutral-400 block text-[9.5px]">Bekasi, Jawa Barat</span>
                     </div>
                     <div>
