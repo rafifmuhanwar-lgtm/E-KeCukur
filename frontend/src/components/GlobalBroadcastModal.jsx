@@ -111,12 +111,12 @@ export default function GlobalBroadcastModal() {
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.95, y: 10 }}
           transition={{ type: 'spring', damping: 26, stiffness: 340 }}
-          className="relative w-full max-w-sm sm:max-w-md bg-white rounded-[28px] shadow-2xl border border-neutral-200/90 overflow-hidden z-10 text-neutral-900 p-5 sm:p-7 space-y-4 sm:space-y-5"
+          className="relative w-full max-w-sm sm:max-w-lg md:max-w-xl max-h-[85vh] flex flex-col bg-white rounded-[28px] shadow-2xl border border-neutral-200/90 overflow-hidden z-10 text-neutral-900 p-5 sm:p-6 gap-4"
           role="dialog"
           aria-modal="true"
         >
           {/* Header Row: Official e cukur Logo & Close Button */}
-          <div className="flex items-center justify-between gap-3 border-b border-neutral-100 pb-3 sm:pb-4">
+          <div className="shrink-0 flex items-center justify-between gap-3 border-b border-neutral-100 pb-3 sm:pb-4">
             <div className="flex items-center gap-2 select-none">
               <div className="w-8 h-8 rounded-full bg-black text-white flex items-center justify-center p-1.5 shadow-xs shrink-0">
                 <RazorEMark className="w-full h-full" color="#ffffff" />
@@ -141,26 +141,26 @@ export default function GlobalBroadcastModal() {
             </button>
           </div>
 
-          {/* Title & Announcement Body */}
-          <div className="space-y-2.5 sm:space-y-3">
-            <h3 className="font-display font-black text-lg sm:text-xl text-neutral-900 tracking-tight leading-snug">
+          {/* Title & Announcement Body (Scrollable when long) */}
+          <div className="flex-1 min-h-0 flex flex-col gap-2.5 sm:gap-3">
+            <h3 className="shrink-0 font-display font-black text-lg sm:text-xl text-neutral-900 tracking-tight leading-snug">
               Informasi & Pemberitahuan
             </h3>
 
-            <div className="p-4 sm:p-5 rounded-2xl bg-[#F8F9FA] border border-neutral-200/80 text-[#171717]">
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 rounded-2xl bg-[#F8F9FA] border border-neutral-200/80 text-[#171717]">
               <p className="text-xs sm:text-sm font-medium leading-relaxed text-neutral-800 whitespace-pre-line">
                 {messageText}
               </p>
             </div>
 
-            <div className="text-[10.5px] sm:text-[11px] text-neutral-400 flex items-center gap-1.5 pt-0.5">
+            <div className="shrink-0 text-[10.5px] sm:text-[11px] text-neutral-400 flex items-center gap-1.5 pt-0.5">
               <span className="w-1.5 h-1.5 rounded-full bg-[#1B4332] inline-block shrink-0" />
               <span>Disiarkan langsung oleh Administrator Sistem e cukur</span>
             </div>
           </div>
 
           {/* Action Button: Mengerti & Tutup */}
-          <div className="pt-1 sm:pt-2">
+          <div className="shrink-0 pt-1">
             <button
               type="button"
               onClick={handleDismiss}

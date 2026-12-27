@@ -3828,11 +3828,11 @@ export default function AdminMasterDashboard() {
                     Pesan Kustom Pemeliharaan ke Pengunjung
                   </label>
                   <textarea 
-                    rows={2}
+                    rows={5}
                     value={maintenanceMessage}
                     onChange={(e) => setMaintenanceMessage(e.target.value)}
                     placeholder="Contoh: Sistem E-CUKUR sedang dalam pemeliharaan berkala untuk peningkatan server..."
-                    className="w-full p-3 bg-neutral-50 border border-neutral-300 rounded-xl text-xs font-normal outline-none focus:border-[#285844]"
+                    className="w-full min-h-[130px] p-4 bg-neutral-50 border border-neutral-300 rounded-xl text-sm leading-relaxed font-normal outline-none focus:border-[#285844] resize-y"
                   />
                 </div>
               </div>
@@ -3858,11 +3858,11 @@ export default function AdminMasterDashboard() {
 
               <div className="space-y-2">
                 <textarea 
-                  rows={2}
+                  rows={7}
                   value={broadcastMessage}
                   onChange={(e) => setBroadcastMessage(e.target.value)}
                   placeholder="Contoh: Kami sedang menambahkan fitur pembayaran baru, terima kasih atas kesabaran Anda..."
-                  className="w-full p-3 bg-neutral-50 border border-neutral-300 rounded-xl text-xs font-normal outline-none focus:border-[#285844]"
+                  className="w-full min-h-[190px] p-4 bg-neutral-50 border border-neutral-300 rounded-xl text-sm leading-relaxed font-normal outline-none focus:border-[#285844] resize-y"
                 />
                 <p className="text-[11px] text-neutral-400">
                   Pengumuman ini otomatis muncul sebagai pop-up resmi berlogo E-CUKUR di semua perangkat pengunjung (HP & Laptop) saat membuka platform.
