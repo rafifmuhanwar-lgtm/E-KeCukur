@@ -12,6 +12,7 @@ import {
   Headphones,
   Info,
   QrCode,
+  RefreshCw,
   Store,
   Ticket,
   XCircle
@@ -113,10 +114,20 @@ export default function PaymentStatus() {
   const [copiedId, setCopiedId] = useState(false);
   const [copiedAmount, setCopiedAmount] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const receiptRef = useRef(null);
 
   const hasSubmitted = Boolean(confirmedAtIso || proofSentAtIso);
   const supportUrl = useMemo(() => getSupportWhatsappUrl(), []);
+
+  // Selalu mulai dari paling atas halaman setiap masuk / ganti status pembayaran
+  useEffect(() => {
+    try {
+      window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+    } catch {
+      window.scrollTo(0, 0);
+    }
+  }, [referenceId, isPaid, isRejected]);
 
   // Countdown timer
   useEffect(() => {
@@ -623,15 +634,25 @@ export default function PaymentStatus() {
             </span>
           </div>
 
-          <a
-            href={supportUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center transition-colors"
-            aria-label="Customer Service"
+          <button
+            type="button"
+            disabled={isRefreshing}
+            onClick={async () => {
+              if (isRefreshing) return;
+              setIsRefreshing(true);
+              try {
+                await checkStatusOnce();
+                setLastUpdatedIso(new Date().toISOString());
+              } finally {
+                setTimeout(() => setIsRefreshing(false), 500);
+              }
+            }}
+            className="w-9 h-9 rounded-full hover:bg-white/10 disabled:opacity-60 flex items-center justify-center transition-colors cursor-pointer"
+            aria-label="Muat ulang status pembayaran"
+            title="Cek status pembayaran"
           >
-            <Headphones className="w-5 h-5" />
-          </a>
+            <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+          </button>
         </header>
 
         {/* ─── A0. STATE: DITOLAK / BELUM MASUK ─── */}
@@ -815,13 +836,13 @@ export default function PaymentStatus() {
                     'repeating-linear-gradient(-45deg, #b91c1c 0px, #b91c1c 8px, #ffffff 8px, #ffffff 16px, #1e3a8a 16px, #1e3a8a 24px, #ffffff 24px, #ffffff 32px)'
                 }}
               />
-              <div className="flex items-center gap-3 pr-4">
-                <div className="w-20 h-20 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center overflow-hidden shrink-0">
+              <div className="flex items-center gap-3.5 pr-4">
+                <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center overflow-hidden shrink-0">
                   <LottieAnimation
                     animationData={paperPlaneProcessing}
                     loop={true}
                     autoplay={true}
-                    className="w-24 h-24"
+                    className="w-full h-full scale-[2.2] origin-center"
                   />
                 </div>
                 <div className="min-w-0">
