@@ -31,7 +31,7 @@ import {
   Loader2,
   Lock
 } from 'lucide-react';
-import { useStore } from '../../store';
+import { useStore, mapSupabaseBarber } from '../../store';
 import { getAppDomain } from '../../lib/domain';
 import Logo from '../../components/Logo';
 import VerifiedBadge from '../../components/VerifiedBadge';
@@ -119,8 +119,17 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
   const toggleLookbookLike = useStore((state) => state.toggleLookbookLike);
   const isLoading = useStore((state) => state.isLoading);
 
-  // Find barber matching slug or id or name from Supabase / Active Session / Local Cache
-  const targetSlug = (id || '').toLowerCase().replace('@', '');
+  // Normalisasi slug dari URL agar aman terhadap %20, spasi, huruf besar, dan awalan @
+  const targetSlug = (() => {
+    const raw = String(id || '');
+    let decoded = raw;
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch {}
+    return decoded.trim().toLowerCase().replace(/^@+/, '').replace(/\/+$/, '');
+  })();
+  const compactKey = (val) => String(val || '').toLowerCase().replace(/[\s_-]+/g, '');
+  const targetCompact = compactKey(targetSlug);
 
   const DEFAULT_FALLBACK_BARBER = {
     id: targetSlug || 'barber',
@@ -158,21 +167,113 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
 
   // 1. Cek customBarber (misal dari dashboard live preview)
   // 2. Cek activeBarber (akun yang sedang aktif di browser ini)
-  // 3. Cek daftar barbers dari Supabase
+  // 3. Cek daftar barbers dari Supabase (exact match dulu, lalu compact match)
+  const matchesBarberKey = (b) => {
+    if (!b || !targetSlug) return false;
+    const bSlug = String(b.slug || '').trim().toLowerCase();
+    const bId = String(b.id || '').trim().toLowerCase();
+    const bName = String(b.name || '').trim().toLowerCase();
+    if (bSlug === targetSlug || bId === targetSlug || bName === targetSlug) return true;
+    if (targetCompact && (compactKey(bSlug) === targetCompact || compactKey(bName) === targetCompact)) return true;
+    return false;
+  };
+
   let matchedBarber = customBarber;
-  if (!matchedBarber && activeBarber && (
-    (activeBarber.slug && activeBarber.slug.toLowerCase() === targetSlug) ||
-    (activeBarber.id && activeBarber.id.toLowerCase() === targetSlug) ||
-    (activeBarber.name && activeBarber.name.toLowerCase() === targetSlug)
-  )) {
+  if (!matchedBarber && activeBarber && matchesBarberKey(activeBarber)) {
     matchedBarber = activeBarber;
   }
   if (!matchedBarber) {
-    matchedBarber = barbers.find(
-      (b) => (b.slug && b.slug.toLowerCase() === targetSlug) ||
-        (b.id && b.id.toLowerCase() === targetSlug) ||
-        (b.name && b.name.toLowerCase() === targetSlug)
-    );
+    matchedBarber = barbers.find(matchesBarberKey) || null;
+  }
+
+  // Fallback fetch langsung ke Supabase per-slug jika belum ditemukan di cache/list awal
+  const [directLookupState, setDirectLookupState] = useState({
+    slug: '',
+    barber: null,
+    loading: false,
+    error: ''
+  });
+  const [retryLookupNonce, setRetryLookupNonce] = useState(0);
+
+  const needsDirectLookup = Boolean(
+    !isPreview &&
+    !isLoading &&
+    !matchedBarber &&
+    targetSlug &&
+    isSupabaseConfigured &&
+    supabase
+  );
+
+  useEffect(() => {
+    if (!needsDirectLookup) return undefined;
+    let cancelled = false;
+
+    (async () => {
+      await Promise.resolve();
+      if (cancelled) return;
+      setDirectLookupState({ slug: targetSlug, barber: null, loading: true, error: '' });
+
+      try {
+        // 1. Cari berdasarkan slug (case-insensitive)
+        const { data: slugRow, error: slugErr } = await supabase
+          .from('barbers')
+          .select('*')
+          .ilike('slug', targetSlug)
+          .maybeSingle();
+
+        if (slugErr) throw slugErr;
+        let foundRow = slugRow;
+
+        // 2. Fallback: cari berdasarkan id UUID
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetSlug);
+        if (!foundRow && isUuid) {
+          const { data: idRow, error: idErr } = await supabase
+            .from('barbers')
+            .select('*')
+            .eq('id', targetSlug)
+            .maybeSingle();
+          if (idErr) throw idErr;
+          foundRow = idRow;
+        }
+
+        // 3. Fallback: cari berdasarkan nama studio (case-insensitive)
+        if (!foundRow) {
+          const { data: nameRow, error: nameErr } = await supabase
+            .from('barbers')
+            .select('*')
+            .ilike('name', targetSlug)
+            .maybeSingle();
+          if (nameErr) throw nameErr;
+          foundRow = nameRow;
+        }
+
+        if (cancelled) return;
+        const mapped = foundRow && foundRow.slug !== 'ecukur_system_config'
+          ? mapSupabaseBarber(foundRow)
+          : null;
+        setDirectLookupState({ slug: targetSlug, barber: mapped, loading: false, error: '' });
+      } catch (err) {
+        if (cancelled) return;
+        setDirectLookupState({
+          slug: targetSlug,
+          barber: null,
+          loading: false,
+          error: err?.message || 'Koneksi ke database bermasalah.'
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [needsDirectLookup, targetSlug, retryLookupNonce]);
+
+  const directMatch = directLookupState.slug === targetSlug ? directLookupState.barber : null;
+  const isDirectLookupLoading = needsDirectLookup && (directLookupState.slug !== targetSlug || directLookupState.loading);
+  const directLookupError = directLookupState.slug === targetSlug ? directLookupState.error : '';
+
+  if (!matchedBarber && directMatch) {
+    matchedBarber = directMatch;
   }
 
   // 4. Cek fallback local cache jika database belum memuat banner_image
@@ -512,6 +613,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
   const [bookingSuccessData, setBookingSuccessData] = useState(null);
   const [bookingQrisData, setBookingQrisData] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isSubmittingRef = useRef(false);
   const [availabilityRefreshTick, setAvailabilityRefreshTick] = useState(0);
   const [activeTicket, setActiveTicket] = useState(() => {
     try {
@@ -1057,6 +1159,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
 
   const handleSubmitBooking = async (e) => {
     e.preventDefault();
+    if (isSubmittingRef.current) return;
     const trimmedName = customerName.trim();
     if (!trimmedName) {
       window.alert('Silakan masukkan nama lengkap pemesan.');
@@ -1106,6 +1209,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
       }
     }
 
+    isSubmittingRef.current = true;
     setIsSubmitting(true);
     const bookingCode = generateBookingCode();
     const servicePrice = Number(selectedService ? selectedService.price : (activeServices[0]?.price || 50000));
@@ -1157,7 +1261,16 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
     }
     setIsSubmitting(false);
     if (!saved?.id) {
-      window.alert(saved?.error || 'Booking gagal disimpan. Silakan coba lagi.');
+      isSubmittingRef.current = false;
+      const rawErr = String(saved?.error || '');
+      const isSlotTaken =
+        /no longer available|slot/i.test(rawErr) && /capster|slot|23P01/i.test(rawErr);
+      if (isSlotTaken) {
+        setAvailabilityRefreshTick((n) => n + 1);
+        window.alert('Maaf, jam yang dipilih baru saja terisi oleh antrean lain. Silakan pilih jam lain yang masih tersedia.');
+      } else {
+        window.alert(rawErr || 'Booking gagal disimpan. Silakan coba lagi.');
+      }
       return;
     }
     const resolvedId = saved.id;
@@ -1191,6 +1304,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
         resolvedQrisSlot = p.qrisSlot || 'QRIS_1';
         resolvedQrisMerchantName = p.qrisMerchantName || '';
       } else if (!import.meta.env.DEV) {
+        isSubmittingRef.current = false;
         window.alert(qrisRes?.error || qrisRes?.message || 'Tagihan QRIS gagal dibuat di server. Silakan coba lagi.');
         return;
       }
@@ -1232,6 +1346,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
       sessionStorage.setItem(`ecukur_payment_ctx_${resolvedRefId}`, JSON.stringify(paymentCtx));
     } catch {}
 
+    isSubmittingRef.current = false;
     setBookingQrisData(paymentCtx);
     setIsBookingOpen(false);
     navigate(`/pembayaran/${encodeURIComponent(resolvedRefId)}`, { state: { paymentCtx } });
@@ -1242,6 +1357,8 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
   };
 
   if (!barber) {
+    const showLoadingState = isLoading || isDirectLookupLoading;
+    const showErrorState = !showLoadingState && Boolean(directLookupError);
     return (
       <div className="min-h-screen bg-[#F7F6F2] flex items-center justify-center p-4">
         <div className="bg-white p-8 rounded-3xl border border-neutral-200 text-center max-w-sm w-full shadow-lg">
@@ -1249,19 +1366,35 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
             <Logo variant="mark" size="md" />
           </div>
           <h2 className="font-display font-extrabold text-lg text-[#171717]">
-            {isLoading ? 'Memuat Profil...' : 'Profil Belum Terdaftar'}
+            {showLoadingState
+              ? 'Memuat Profil...'
+              : showErrorState
+                ? 'Gagal Memuat Profil'
+                : 'Profil Belum Terdaftar'}
           </h2>
           <p className="text-xs text-neutral-500 mt-1.5 mb-6 leading-relaxed">
-            {isLoading
+            {showLoadingState
               ? 'Menghubungkan ke database...'
-              : `Alamat "${appDomain}/${id}" belum dimiliki oleh siapa pun. Kamu bisa langsung mendaftar dan mengklaim link ini sekarang!`}
+              : showErrorState
+                ? `Koneksi ke server sedang bermasalah (${directLookupError}). Silakan coba muat ulang.`
+                : `Alamat "${appDomain}/${targetSlug || id}" belum dimiliki oleh siapa pun. Kamu bisa langsung mendaftar dan mengklaim link ini sekarang!`}
           </p>
-          <Link
-            to={`/daftar?slug=${id || ''}`}
-            className="w-full py-3 bg-[#0F1110] hover:bg-neutral-800 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 shadow-sm transition-colors"
-          >
-            <span>Klaim & Buat Link Ini Sekarang</span>
-          </Link>
+          {showErrorState ? (
+            <button
+              type="button"
+              onClick={() => setRetryLookupNonce((n) => n + 1)}
+              className="w-full py-3 bg-[#285844] hover:bg-[#1E4334] text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
+            >
+              <span>Coba Lagi</span>
+            </button>
+          ) : !showLoadingState ? (
+            <Link
+              to={`/daftar?slug=${encodeURIComponent(targetSlug || id || '')}`}
+              className="w-full py-3 bg-[#0F1110] hover:bg-neutral-800 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 shadow-sm transition-colors"
+            >
+              <span>Klaim & Buat Link Ini Sekarang</span>
+            </Link>
+          ) : null}
         </div>
       </div>
     );
