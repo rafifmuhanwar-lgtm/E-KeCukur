@@ -6,7 +6,6 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { supabase } from './supabase.js';
 import qrisRouter from './routes/qrisPayment.js';
-import telegramSubmitProofHandler from '../api/telegram/submit-proof.js';
 import telegramNotifyHandler from '../api/telegram/notify.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -39,8 +38,7 @@ app.use(cookieParser());
 // ━━━ QRIS Payment Gateway Routes ━━━
 app.use('/api/payment/qris', qrisRouter);
 
-// ━━━ Telegram Admin Notification & Proof Upload Routes (Local Dev Parity) ━━━
-app.post('/api/telegram/submit-proof', (req, res) => telegramSubmitProofHandler(req, res));
+// ━━━ Telegram Admin Notification Route (includes SUBMIT_PROOF) ━━━
 app.post('/api/telegram/notify', (req, res) => telegramNotifyHandler(req, res));
 
 // ━━━ 1. Health Check Route ━━━
