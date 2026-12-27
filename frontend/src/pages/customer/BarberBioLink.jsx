@@ -1162,34 +1162,43 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
     }
     const resolvedId = saved.id;
 
-    // Catat ke tabel qris_payments dengan kode unik untuk verifikasi otomatis
+    // Buat tagihan QRIS resmi melalui server API agar mengikuti mode Dual Master QRIS (QRIS 1 / QRIS 2 / Campur)
+    let resolvedRefId = `ECK-${bookingCode}-${uniqueCode}`;
+    let resolvedUniqueCode = uniqueCode;
+    let resolvedTotalAmount = finalPrice;
+    let resolvedQrisImg = getDynamicQrisImageUrl(finalPrice);
+    let resolvedExpiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    let resolvedQrisSlot = 'QRIS_1';
+    let resolvedQrisMerchantName = '';
+
     if (paymentMethod === 'QRIS') {
-      try {
-        if (isSupabaseConfigured && supabase) {
-          supabase.from('qris_payments').insert({
-            reference_id: `ECK-${bookingCode}-${uniqueCode}`,
-            type: 'BOOKING',
-            booking_id: String(resolvedId),
-            barber_id: barber.id ? String(barber.id) : null,
-            customer_name: customerName.trim(),
-            customer_phone: customerPhone.trim(),
-            base_amount: basePrice,
-            unique_code: uniqueCode,
-            total_amount: finalPrice,
-            qris_image_url: getDynamicQrisImageUrl(finalPrice),
-            status: 'PENDING',
-            expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString()
-          }).then(() => { }).catch((err) => console.warn('qris_payments insert notice:', err.message));
-        }
-      } catch { }
+      const qrisRes = await createQrisPayment({
+        type: 'BOOKING',
+        bookingId: String(resolvedId),
+        barberId: barber.id ? String(barber.id) : null,
+        customerName: customerName.trim(),
+        customerPhone: customerPhone.trim(),
+        amount: Math.round(basePrice)
+      });
+
+      if (qrisRes?.success && qrisRes?.payment) {
+        const p = qrisRes.payment;
+        resolvedRefId = p.referenceId;
+        resolvedUniqueCode = p.uniqueCode;
+        resolvedTotalAmount = p.totalAmount;
+        resolvedQrisImg = p.qrisImageUrl || p.qrImageUrl || resolvedQrisImg;
+        resolvedExpiresAt = p.expiresAt || resolvedExpiresAt;
+        resolvedQrisSlot = p.qrisSlot || 'QRIS_1';
+        resolvedQrisMerchantName = p.qrisMerchantName || '';
+      } else if (!import.meta.env.DEV) {
+        window.alert(qrisRes?.error || qrisRes?.message || 'Tagihan QRIS gagal dibuat di server. Silakan coba lagi.');
+        return;
+      }
     }
 
-    const refId = `ECK-${bookingCode}-${uniqueCode}`;
-    const qrisImg = getDynamicQrisImageUrl(finalPrice);
-    const expiresAtIso = new Date(Date.now() + 15 * 60 * 1000).toISOString();
     const paymentCtx = {
       type: 'BOOKING',
-      referenceId: refId,
+      referenceId: resolvedRefId,
       bookingId: resolvedId,
       ticketToken: saved.ticketToken,
       barberId: barber.id,
@@ -1207,23 +1216,25 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
       customerAddress: activeBookingMode === 'home_service' ? customerAddress.trim() : '',
       customerLat: activeBookingMode === 'home_service' ? customerCoords?.lat : null,
       customerLng: activeBookingMode === 'home_service' ? customerCoords?.lng : null,
-      uniqueCode,
-      totalAmount: finalPrice,
+      uniqueCode: resolvedUniqueCode,
+      totalAmount: resolvedTotalAmount,
       customerName: customerName.trim(),
       customerPhone: customerPhone.trim(),
-      qrisImageUrl: qrisImg,
-      expiresAt: expiresAtIso,
+      qrisSlot: resolvedQrisSlot,
+      qrisMerchantName: resolvedQrisMerchantName,
+      qrisImageUrl: resolvedQrisImg,
+      expiresAt: resolvedExpiresAt,
       createdAtIso: new Date().toISOString(),
       returnPath: `/${barber.slug || barber.id}`
     };
 
     try {
-      sessionStorage.setItem(`ecukur_payment_ctx_${refId}`, JSON.stringify(paymentCtx));
+      sessionStorage.setItem(`ecukur_payment_ctx_${resolvedRefId}`, JSON.stringify(paymentCtx));
     } catch {}
 
     setBookingQrisData(paymentCtx);
     setIsBookingOpen(false);
-    navigate(`/pembayaran/${encodeURIComponent(refId)}`, { state: { paymentCtx } });
+    navigate(`/pembayaran/${encodeURIComponent(resolvedRefId)}`, { state: { paymentCtx } });
   };
 
   const formatRupiah = (number) => {
