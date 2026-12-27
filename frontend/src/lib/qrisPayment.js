@@ -7,6 +7,33 @@ import jsQR from 'jsqr';
 
 export const MASTER_QRIS_STATIC = '00020101021126570011ID.DANA.WWW011893600915303714994002090371499400303UMI51440014ID.CO.QRIS.WWW0215ID10266433150900303UMI5204737253033605802ID5924Bayar Via Qris, Komputer6006Bekasi61051732063042B20';
 
+export const MASTER_QRIS_SECONDARY = '00020101021126610016ID.CO.SHOPEE.WWW01189360091800245634320208245634320303UMI51440014ID.CO.QRIS.WWW0215ID10266743022640303UMI5204581753033605802ID5909KreaWords6006BEKASI61051732062070703A0163042CD3';
+
+export const MASTER_QRIS_LIST = [
+  {
+    slot: 'QRIS_1',
+    modeValue: 'qris1',
+    label: 'Master QRIS 1',
+    merchantName: 'Bayar Via Qris, Komputer',
+    city: 'Bekasi, Jawa Barat',
+    nmid: 'ID1026643315090',
+    provider: 'DANA / ASPI Merchant',
+    mcc: '7372',
+    staticQris: MASTER_QRIS_STATIC
+  },
+  {
+    slot: 'QRIS_2',
+    modeValue: 'qris2',
+    label: 'Master QRIS 2',
+    merchantName: 'KreaWords (KREAWORDS - SOFTWARE)',
+    city: 'Bekasi, Jawa Barat',
+    nmid: 'ID1026674302264',
+    provider: 'ShopeePay / ASPI Merchant',
+    mcc: '5817',
+    staticQris: MASTER_QRIS_SECONDARY
+  }
+];
+
 const API_BASE = '/api/payment/qris';
 
 /**

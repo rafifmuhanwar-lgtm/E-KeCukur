@@ -3,6 +3,60 @@ import { getSupabaseAdmin } from './supabaseAdmin.js';
 
 
 const MASTER_QRIS_STATIC = '00020101021126570011ID.DANA.WWW011893600915303714994002090371499400303UMI51440014ID.CO.QRIS.WWW0215ID10266433150900303UMI5204737253033605802ID5924Bayar Via Qris, Komputer6006Bekasi61051732063042B20';
+const MASTER_QRIS_SECONDARY = '00020101021126610016ID.CO.SHOPEE.WWW01189360091800245634320208245634320303UMI51440014ID.CO.QRIS.WWW0215ID10266743022640303UMI5204581753033605802ID5909KreaWords6006BEKASI61051732062070703A0163042CD3';
+
+const MASTER_QRIS_1 = {
+  slot: 'QRIS_1',
+  merchantName: 'Bayar Via Qris, Komputer',
+  staticQris: MASTER_QRIS_STATIC
+};
+
+const MASTER_QRIS_2 = {
+  slot: 'QRIS_2',
+  merchantName: 'KreaWords (KREAWORDS - SOFTWARE)',
+  staticQris: MASTER_QRIS_SECONDARY
+};
+
+async function resolveActiveMasterQris(supabase) {
+  let mode = 'qris1';
+  try {
+    const { data: cfg } = await supabase
+      .from('barbers')
+      .select('features')
+      .eq('email', 'system@ecukur.biz.id')
+      .maybeSingle();
+    const rawMode = String(cfg?.features?.platformSettings?.qrisRoutingMode || 'qris1').toLowerCase();
+    if (rawMode === 'qris2' || rawMode === 'mixed') {
+      mode = rawMode;
+    }
+  } catch {}
+
+  if (mode === 'qris2') {
+    return { ...MASTER_QRIS_2, mode };
+  }
+
+  if (mode === 'mixed') {
+    // Rotasi bergantian QRIS 1 <-> QRIS 2 berdasarkan transaksi QRIS terakhir (stateless-safe di Vercel)
+    try {
+      const { data: lastRow } = await supabase
+        .from('qris_payments')
+        .select('qris_image_url')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      const lastUrl = String(lastRow?.qris_image_url || '');
+      const lastWasQris1 = lastUrl.includes('Bayar%20Via%20Qris') || lastUrl.includes('ID.DANA.WWW');
+      if (lastWasQris1) {
+        return { ...MASTER_QRIS_2, mode };
+      }
+      return { ...MASTER_QRIS_1, mode };
+    } catch {
+      return Math.random() < 0.5 ? { ...MASTER_QRIS_1, mode } : { ...MASTER_QRIS_2, mode };
+    }
+  }
+
+  return { ...MASTER_QRIS_1, mode };
+}
 
 function crc16ccitt(str) {
   let crc = 0xFFFF;
@@ -143,6 +197,9 @@ export default async function handler(req, res) {
       .gte('created_at', fifteenMinsAgo);
     if (pendingError) throw pendingError;
 
+    // Pilih Master QRIS aktif sesuai mode dari Portal Admin (qris1 / qris2 / mixed)
+    const selectedMasterQris = await resolveActiveMasterQris(supabase);
+
     const occupiedTotals = new Set((pendingRows || []).map((row) => Number(row.total_amount)));
     let payment = null;
     for (let attempt = 0; attempt < 899; attempt += 1) {
@@ -151,7 +208,7 @@ export default async function handler(req, res) {
       if (occupiedTotals.has(totalAmount)) continue;
 
       const referenceId = `ECK-${randomUUID().toUpperCase()}`;
-      const dynamicQrisStr = generateDynamicQris(totalAmount);
+      const dynamicQrisStr = generateDynamicQris(totalAmount, selectedMasterQris.staticQris);
       const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=360x360&margin=12&data=${encodeURIComponent(dynamicQrisStr)}`;
       const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
       const { error: insertError } = await supabase.from('qris_payments').insert({
@@ -186,6 +243,9 @@ export default async function handler(req, res) {
         uniqueCode,
         totalAmount,
         formattedTotal: `Rp ${totalAmount.toLocaleString('id-ID')}`,
+        qrisSlot: selectedMasterQris.slot,
+        qrisMerchantName: selectedMasterQris.merchantName,
+        qrisRoutingMode: selectedMasterQris.mode,
         qrisString: dynamicQrisStr,
         qrisImageUrl: qrImageUrl,
         status: 'PENDING',
@@ -218,6 +278,8 @@ export default async function handler(req, res) {
               `• <b>Pelanggan:</b> ${String(customerName || 'Pelanggan').replace(/[<>&]/g, '')}\n` +
               `• <b>Total Tagihan:</b> <b>Rp ${Number(payment.totalAmount || 0).toLocaleString('id-ID')}</b>\n` +
               `• <b>Ref QRIS:</b> <code>${payment.referenceId}</code>\n` +
+              `• <b>QRIS Tujuan:</b> ${payment.qrisSlot === 'QRIS_2' ? 'QRIS 2' : 'QRIS 1'} — ${payment.qrisMerchantName}\n` +
+              `• <b>Mode Routing:</b> ${payment.qrisRoutingMode}\n` +
               `• <b>Waktu:</b> ${nowWib} WIB\n` +
               `━━━━━━━━━━━━━━━━━━━\n` +
               `<i>Menunggu pembayaran pelanggan (berlaku 15 menit).</i>`

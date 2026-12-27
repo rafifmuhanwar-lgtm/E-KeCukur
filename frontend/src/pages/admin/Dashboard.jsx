@@ -43,7 +43,7 @@ import VerifiedBadge from '../../components/VerifiedBadge';
 import { useStore, isBookingVisibleInDashboard } from '../../store';
 import { getAppDomain } from '../../lib/domain';
 import { supabase, isSupabaseConfigured } from '../../lib/supabase';
-import { getDynamicQrisImageUrl } from '../../lib/qrisPayment';
+import { getDynamicQrisImageUrl, MASTER_QRIS_LIST } from '../../lib/qrisPayment';
 
 async function computeSha256(str) {
   try {
@@ -589,6 +589,37 @@ export default function AdminMasterDashboard() {
     } catch {}
     return false;
   });
+  const [qrisRoutingMode, setQrisRoutingMode] = useState(() => {
+    try {
+      const saved = localStorage.getItem('ecukur_platform_settings');
+      const m = saved ? String(JSON.parse(saved).qrisRoutingMode || 'qris1').toLowerCase() : 'qris1';
+      return ['qris1', 'qris2', 'mixed'].includes(m) ? m : 'qris1';
+    } catch {}
+    return 'qris1';
+  });
+  const [isSavingQrisMode, setIsSavingQrisMode] = useState(false);
+
+  // Sync mode routing QRIS terbaru dari Supabase agar selalu akurat lintas perangkat admin
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return;
+    let cancelled = false;
+    supabase
+      .from('barbers')
+      .select('features')
+      .eq('email', 'system@ecukur.biz.id')
+      .maybeSingle()
+      .then(({ data }) => {
+        if (cancelled) return;
+        const remoteMode = String(data?.features?.platformSettings?.qrisRoutingMode || '').toLowerCase();
+        if (['qris1', 'qris2', 'mixed'].includes(remoteMode)) {
+          setQrisRoutingMode(remoteMode);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [maintenanceMessage, setMaintenanceMessage] = useState(() => {
     try {
       const saved = localStorage.getItem('ecukur_platform_settings');
@@ -1371,6 +1402,7 @@ export default function AdminMasterDashboard() {
       tiktokUrl: tiktokUrl.trim(),
       broadcastMessage: broadcastMessage.trim(),
       isBroadcastActive,
+      qrisRoutingMode,
       updatedAt: new Date().toISOString()
     };
     try {
@@ -1404,6 +1436,57 @@ export default function AdminMasterDashboard() {
       showToast('Gagal menyimpan: ' + err.message);
     } finally {
       setIsSavingSettings(false);
+    }
+  };
+
+  // ─── HANDLE SIMPAN MODE ROUTING DUAL MASTER QRIS ───
+  const handleSaveQrisRoutingMode = async (nextMode = qrisRoutingMode) => {
+    const cleanMode = ['qris1', 'qris2', 'mixed'].includes(nextMode) ? nextMode : 'qris1';
+    setQrisRoutingMode(cleanMode);
+    setIsSavingQrisMode(true);
+    try {
+      let currentSettings = {};
+      try {
+        currentSettings = JSON.parse(localStorage.getItem('ecukur_platform_settings') || '{}') || {};
+      } catch {}
+
+      if (isSupabaseConfigured && supabase) {
+        const { data: existingCfg } = await supabase
+          .from('barbers')
+          .select('features')
+          .eq('email', 'system@ecukur.biz.id')
+          .maybeSingle();
+        if (existingCfg?.features?.platformSettings) {
+          currentSettings = { ...currentSettings, ...existingCfg.features.platformSettings };
+        }
+        const mergedPayload = {
+          ...currentSettings,
+          qrisRoutingMode: cleanMode,
+          updatedAt: new Date().toISOString()
+        };
+        const { error } = await supabase.from('barbers').upsert({
+          email: 'system@ecukur.biz.id',
+          name: 'E-CUKUR System Config',
+          slug: 'ecukur_system_config',
+          features: { platformSettings: mergedPayload }
+        }, { onConflict: 'email' });
+        if (error) throw error;
+        localStorage.setItem('ecukur_platform_settings', JSON.stringify(mergedPayload));
+      } else {
+        const mergedPayload = { ...currentSettings, qrisRoutingMode: cleanMode, updatedAt: new Date().toISOString() };
+        localStorage.setItem('ecukur_platform_settings', JSON.stringify(mergedPayload));
+      }
+
+      const modeLabel = cleanMode === 'qris1'
+        ? 'Hanya Master QRIS 1 (Bayar Via Qris, Komputer)'
+        : cleanMode === 'qris2'
+          ? 'Hanya Master QRIS 2 (KreaWords)'
+          : 'Campur / Bergantian (QRIS 1 ↔ QRIS 2)';
+      showToast(`✓ Mode QRIS aktif diubah ke: ${modeLabel}`);
+    } catch (err) {
+      showToast('Gagal menyimpan mode QRIS: ' + (err?.message || 'Error'));
+    } finally {
+      setIsSavingQrisMode(false);
     }
   };
 
@@ -3499,48 +3582,122 @@ export default function AdminMasterDashboard() {
                     <span>Barcode QRIS Master Platform (Dukungan QRIS Dinamis Otomatis)</span>
                   </h4>
                   <p className="text-xs text-neutral-500 mt-0.5">
-                    Barcode ini digunakan di seluruh transaksi customer (Booking Jadwal Cukur & Traktir Kopi Capster).
+                    Kelola 2 Master QRIS platform. Kamu bisa memakai salah satu atau mode campur (bergantian otomatis setiap transaksi baru).
                   </p>
                 </div>
-                <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 self-start sm:self-center">
-                  Dinamis & Otomatis Terkunci
+                <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold self-start sm:self-center ${
+                  qrisRoutingMode === 'mixed'
+                    ? 'bg-indigo-100 text-indigo-800'
+                    : 'bg-emerald-100 text-emerald-800'
+                }`}>
+                  {qrisRoutingMode === 'qris1'
+                    ? 'Aktif: QRIS 1'
+                    : qrisRoutingMode === 'qris2'
+                      ? 'Aktif: QRIS 2'
+                      : 'Aktif: Campur (1 ↔ 2)'}
                 </span>
               </div>
 
-              <div className="flex flex-col md:flex-row items-center gap-6 pt-1">
-                <div className="w-40 h-40 shrink-0 bg-neutral-50 border border-neutral-200 rounded-2xl p-2 flex items-center justify-center shadow-xs">
-                  <img 
-                    src={getDynamicQrisImageUrl(50000)} 
-                    alt="Master QRIS Dinamis E-CUKUR" 
-                    className="w-full h-full object-contain"
-                  />
-                </div>
+              {/* Dual Master QRIS Cards */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
+                {MASTER_QRIS_LIST.map((item) => {
+                  const isActiveSlot = qrisRoutingMode === item.modeValue || qrisRoutingMode === 'mixed';
+                  const statusBadge = qrisRoutingMode === 'mixed'
+                    ? { text: 'Bergantian', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200' }
+                    : isActiveSlot
+                      ? { text: 'Aktif', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+                      : { text: 'Nonaktif', cls: 'bg-neutral-100 text-neutral-500 border-neutral-200' };
 
-                <div className="space-y-2 text-xs flex-1 w-full">
-                  <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div>
-                      <span className="text-neutral-500 block text-[10px]">Merchant Terdaftar:</span>
-                      <strong className="text-neutral-900 text-xs">Bayar Via Qris, Komputer</strong>
-                      <span className="text-neutral-400 block text-[9.5px]">Bekasi, Jawa Barat</span>
+                  return (
+                    <div
+                      key={item.slot}
+                      className={`p-4 rounded-2xl border transition-all flex flex-col sm:flex-row items-center gap-4 ${
+                        isActiveSlot
+                          ? 'bg-white border-[#285844]/40 shadow-xs'
+                          : 'bg-neutral-50/70 border-neutral-200 opacity-75'
+                      }`}
+                    >
+                      <div className="w-32 h-32 shrink-0 bg-white border border-neutral-200 rounded-2xl p-2 flex items-center justify-center shadow-2xs">
+                        <img
+                          src={getDynamicQrisImageUrl(50000, item.staticQris)}
+                          alt={`${item.label} - ${item.merchantName}`}
+                          className="w-full h-full object-contain"
+                        />
+                      </div>
+
+                      <div className="space-y-2 text-xs flex-1 w-full">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-display font-bold text-sm text-[#171717]">{item.label}</span>
+                          <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${statusBadge.cls}`}>
+                            {statusBadge.text}
+                          </span>
+                        </div>
+
+                        <div className="space-y-1 text-[11px]">
+                          <div>
+                            <span className="text-neutral-400 block text-[10px]">Merchant</span>
+                            <strong className="text-neutral-900">{item.merchantName}</strong>
+                          </div>
+                          <div>
+                            <span className="text-neutral-400 block text-[10px]">NMID</span>
+                            <strong className="font-mono text-neutral-800">{item.nmid}</strong>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-neutral-600">
+                            <span className="font-semibold text-emerald-800">{item.provider}</span>
+                            <span className="font-mono text-[10px] text-neutral-400">MCC {item.mcc}</span>
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                    <div>
-                      <span className="text-neutral-500 block text-[10px]">NMID Nasional (ASPI):</span>
-                      <strong className="font-mono text-neutral-900 text-xs">ID1026643315090</strong>
-                    </div>
-                    <div>
-                      <span className="text-neutral-500 block text-[10px]">Acquiring Provider:</span>
-                      <span className="font-semibold text-emerald-800">DANA / ASPI Merchant</span>
-                    </div>
-                    <div>
-                      <span className="text-neutral-500 block text-[10px]">Fitur Otomatis:</span>
-                      <span className="font-semibold text-neutral-800">Inject Tag 54 + CRC16 Checksum</span>
-                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Mode Routing Selector */}
+              <div className="p-4 rounded-2xl bg-[#F7F6F2] border border-neutral-200/90 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h5 className="font-display font-bold text-xs text-[#171717]">Mode Pembagian Pembayaran QRIS</h5>
+                    <p className="text-[11px] text-neutral-500">
+                      Perubahan langsung tersimpan ke database Supabase &amp; dipakai server produksi secara real-time.
+                    </p>
                   </div>
-
-                  <p className="text-[11px] text-neutral-500 leading-relaxed">
-                    💡 Setiap kali customer memilih bayar via QRIS, sistem otomatis mengubah QRIS ini menjadi <strong>QRIS Dinamis</strong> dengan nominal yang terkunci persis sesuai total tagihan (+ 3 digit kode unik acak). Pelanggan tidak perlu repot mengetik angka manual di aplikasi m-Banking mereka!
-                  </p>
                 </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {[
+                    { id: 'qris1', title: 'Hanya QRIS 1', desc: 'Bayar Via Qris, Komputer' },
+                    { id: 'qris2', title: 'Hanya QRIS 2', desc: 'KreaWords (ShopeePay)' },
+                    { id: 'mixed', title: 'Campur (1 ↔ 2)', desc: 'Bergantian otomatis' }
+                  ].map((opt) => {
+                    const selected = qrisRoutingMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={isSavingQrisMode}
+                        onClick={() => handleSaveQrisRoutingMode(opt.id)}
+                        className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-60 ${
+                          selected
+                            ? 'bg-[#285844] text-white border-[#285844] shadow-xs'
+                            : 'bg-white text-[#171717] border-neutral-200 hover:border-neutral-300'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="font-bold text-xs">{opt.title}</span>
+                          {selected && <Check className="w-3.5 h-3.5 text-emerald-300 shrink-0" />}
+                        </div>
+                        <span className={`text-[10.5px] block mt-0.5 ${selected ? 'text-emerald-100' : 'text-neutral-500'}`}>
+                          {opt.desc}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <p className="text-[11px] text-neutral-500 leading-relaxed">
+                  Notifikasi Telegram <strong>[TAGIHAN QRIS DIBUAT]</strong> otomatis mencantumkan <strong>QRIS Tujuan</strong> (QRIS 1 atau QRIS 2) supaya tim admin tahu persis mutasi masuk ke rekening yang mana.
+                </p>
               </div>
             </div>
 
