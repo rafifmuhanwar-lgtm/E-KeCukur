@@ -1596,6 +1596,11 @@ export default function Home() {
               <li><a href="/login" className="hover:text-white transition-colors">Masuk ke Akun Barber</a></li>
               <li><a href="/register" className="hover:text-white transition-colors">Daftar Akun Barber</a></li>
             </ul>
+            <h4 className="font-mono uppercase font-bold text-[11px] text-neutral-400 tracking-wider pt-3">Legal</h4>
+            <ul className="space-y-1.5 text-neutral-300">
+              <li><a href="/privasi" className="hover:text-white transition-colors">Kebijakan Privasi</a></li>
+              <li><a href="/syarat-ketentuan" className="hover:text-white transition-colors">Syarat &amp; Ketentuan</a></li>
+            </ul>
           </div>
 
         </div>

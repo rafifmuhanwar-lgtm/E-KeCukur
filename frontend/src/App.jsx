@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import Home from './pages/Home';
 import Login from './pages/Login';
+import PrivacyPolicy from './pages/PrivacyPolicy';
+import TermsOfService from './pages/TermsOfService';
 import CustomerTicket from './pages/customer/Ticket';
 import PaymentStatus from './pages/customer/PaymentStatus';
 import BookingFlow from './pages/customer/BookingFlow';
@@ -55,6 +57,11 @@ export default function App() {
           <Route path="/login" element={<Login />} />
           <Route path="/register" element={<Login defaultTab="register" />} />
           <Route path="/daftar" element={<Login defaultTab="register" />} />
+          <Route path="/privasi" element={<PrivacyPolicy />} />
+          <Route path="/privacy" element={<PrivacyPolicy />} />
+          <Route path="/privacy-policy" element={<PrivacyPolicy />} />
+          <Route path="/syarat-ketentuan" element={<TermsOfService />} />
+          <Route path="/terms" element={<TermsOfService />} />
           <Route path="/internal" element={<Navigate to="/login" replace />} />
 
           {/* Customer Routes */}
