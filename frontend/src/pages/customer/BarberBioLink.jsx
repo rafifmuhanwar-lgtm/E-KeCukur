@@ -3289,7 +3289,7 @@ export default function BarberBioLink({ customBarber = null, isPreview = false }
                         onClick={() => setTipPaid(true)}
                         className={`w-full py-2.5 rounded-xl ${theme.accentBg} ${theme.accentText} text-xs font-bold cursor-pointer transition-transform active:scale-95`}
                       >
-                        ✓ Saya Sudah Transfer
+                        ✓ Saya Sudah Bayar
                       </button>
                     </div>
                   )}

@@ -250,9 +250,16 @@ export default function PaymentStatus() {
     return false;
   };
 
+  // Polling hanya berjalan SETELAH pelanggan menekan "Saya Sudah Transfer" / kirim bukti
+  // agar halaman tidak lompat otomatis menjadi Berhasil sebelum pelanggan konfirmasi.
   useEffect(() => {
-    if (isPaid || isRejected || !ctx) return undefined;
+    if (!hasSubmitted || isPaid || isRejected || !ctx) return undefined;
     let cancelled = false;
+    (async () => {
+      try {
+        if (!cancelled) await checkStatusOnce();
+      } catch {}
+    })();
     const poll = setInterval(async () => {
       try {
         if (cancelled) return;
@@ -264,7 +271,7 @@ export default function PaymentStatus() {
       clearInterval(poll);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPaid, ctx?.bookingId, ctx?.referenceId]);
+  }, [hasSubmitted, isPaid, isRejected, ctx?.bookingId, ctx?.referenceId]);
 
   const handleCopy = async (val, setter) => {
     try {
