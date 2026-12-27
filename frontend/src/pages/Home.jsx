@@ -21,6 +21,8 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import Logo from '../components/Logo';
+import HomeEditorialBg from '../components/HomeEditorialBg';
+import BarberPole from '../components/BarberPole';
 import { useStore } from '../store';
 import { getAppDomain } from '../lib/domain';
 
@@ -283,13 +285,9 @@ export default function Home() {
   ];
 
   return (
-    <div
-      className="min-h-screen bg-[#F7F6F2] text-[#171717] font-sans antialiased selection:bg-[#285844] selection:text-white"
-      style={{
-        backgroundImage:
-          'radial-gradient(ellipse at 8% 4%, rgba(40, 88, 68, 0.20), transparent 34%), radial-gradient(ellipse at 92% 24%, rgba(93, 141, 105, 0.17), transparent 32%), radial-gradient(ellipse at 18% 58%, rgba(159, 190, 151, 0.19), transparent 36%), radial-gradient(ellipse at 82% 82%, rgba(40, 88, 68, 0.13), transparent 34%), linear-gradient(135deg, rgba(235, 242, 237, 0.55), transparent 48%, rgba(217, 229, 220, 0.45))',
-      }}
-    >
+    <div className="relative min-h-screen bg-[#F8F7F0] text-[#202520] font-sans antialiased selection:bg-[#174F3B] selection:text-white overflow-x-clip">
+      <HomeEditorialBg />
+      <div className="relative z-10">
       
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
       {/* ━━━ 1. NAVIGATION BAR ━━━ */}
@@ -301,7 +299,7 @@ export default function Home() {
           opacity: isHeaderShown ? 1 : 0,
         }}
         transition={{ type: 'tween', duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
-        className="sticky top-0 z-50 bg-[#F7F6F2]/95 backdrop-blur-md border-b border-neutral-200/80"
+        className="sticky top-0 z-50 bg-[#F8F7F0]/90 backdrop-blur-md border-b border-neutral-200/60"
       >
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between">
           
@@ -331,7 +329,7 @@ export default function Home() {
                 </button>
                 <button 
                   onClick={handleCreatePageAction}
-                  className="hidden sm:inline-flex bg-[#171717] hover:bg-neutral-800 text-white px-4 py-2 rounded-lg font-semibold text-xs transition-all shadow-xs active:scale-95 items-center gap-1.5 cursor-pointer"
+                  className="hidden sm:inline-flex bg-[#174F3B] hover:bg-[#103D2E] text-white px-4 py-2 rounded-full font-semibold text-xs transition-all shadow-xs active:scale-95 items-center gap-1.5 cursor-pointer"
                 >
                   <span>Buat Halaman Gratis</span>
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -472,18 +470,22 @@ export default function Home() {
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
       {/* ━━━ 2. HERO SECTION ━━━ */}
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-      <section className="pt-4 sm:pt-6 lg:pt-2 pb-14 sm:pb-20 px-4 sm:px-6 max-w-6xl mx-auto">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-8 items-center">
+      <section className="relative overflow-hidden pt-6 sm:pt-10 lg:pt-6 pb-14 sm:pb-20 px-4 sm:px-6">
+        {/* Subtle Editorial Sage Organic Accents */}
+        <div aria-hidden="true" className="pointer-events-none absolute -top-24 -right-24 w-[420px] h-[420px] rounded-full bg-[#D9E5DC]/55 blur-3xl" />
+        <div aria-hidden="true" className="pointer-events-none absolute top-24 -left-32 w-[320px] h-[320px] rounded-full bg-[#285844]/10 blur-3xl" />
+
+        <div className="relative max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-8 items-center">
           
           {/* Left Hero Column: Copy & Claim Bar */}
           <div className="lg:col-span-7 text-center lg:text-left flex flex-col items-center lg:items-start">
 
-            <h1 className="text-3xl sm:text-5xl lg:text-[3.25rem] font-display font-extrabold text-[#171717] tracking-tight leading-[1.12] mb-4">
+            <h1 className="text-[1.75rem] sm:text-5xl lg:text-[3.25rem] font-display font-extrabold text-[#171717] tracking-tight leading-[1.14] mb-4">
               Barber & Capster Punya Identitas. <br />
               <span className="text-[#285844]">Pelanggan Lebih Mudah</span> Menemukanmu.
             </h1>
 
-            <p className="text-base sm:text-lg text-neutral-600 font-normal leading-relaxed max-w-xl mb-5">
+            <p className="text-base sm:text-lg text-neutral-600 font-normal leading-relaxed max-w-xl mb-6">
               Satu link untuk menampilkan profil, portfolio haircut, daftar layanan & harga, serta sistem booking jadwal cukur langsung tanpa ribet chat manual.
             </p>
 
@@ -491,9 +493,9 @@ export default function Home() {
             <div id="claim-box" className="w-full max-w-md mb-4">
               <form 
                 onSubmit={handleClaimSubmit}
-                className="p-1.5 bg-white rounded-xl border border-neutral-300 shadow-sm focus-within:border-[#171717] focus-within:ring-1 focus-within:ring-[#171717] transition-all flex flex-col sm:flex-row items-center gap-2"
+                className="p-1.5 bg-white rounded-2xl border border-neutral-200/90 shadow-[0_12px_30px_rgba(23,23,23,0.06)] focus-within:border-[#285844] focus-within:ring-2 focus-within:ring-[#285844]/15 transition-all flex flex-col sm:flex-row items-center gap-2"
               >
-                <div className="flex items-center px-3 py-1.5 w-full text-left">
+                <div className="flex items-center px-3.5 py-2 w-full text-left">
                   <span className="text-neutral-400 font-mono text-xs font-semibold select-none">
                     {appDomain}/
                   </span>
@@ -507,7 +509,7 @@ export default function Home() {
                 </div>
                 <button
                   type="submit"
-                  className="w-full sm:w-auto px-5 py-2.5 bg-[#171717] hover:bg-neutral-800 text-white font-semibold text-xs rounded-lg shrink-0 transition-all cursor-pointer active:scale-98"
+                  className="w-full sm:w-auto px-5 py-2.5 bg-[#1B4332] hover:bg-[#143326] text-white font-semibold text-xs rounded-xl shrink-0 transition-all cursor-pointer active:scale-98 shadow-xs"
                 >
                   {usernameSuccess ? 'Menuju Link...' : 'Klaim Link'}
                 </button>
@@ -529,8 +531,13 @@ export default function Home() {
           </div>
 
           {/* Right Hero Column: Authentic Mobile Phone Mockup */}
-          <div className="lg:col-span-5 flex justify-center">
-            <div className="w-full max-w-[300px] sm:max-w-[330px] bg-[#171717] rounded-[44px] p-3 shadow-2xl border-4 border-neutral-800 text-white relative">
+          <div className="lg:col-span-5 flex justify-center relative">
+            <div aria-hidden="true" className="pointer-events-none absolute -inset-4 rounded-[56px] bg-[#DCE9DC]/65 blur-2xl -z-10" />
+            {/* Classic Barber Pole Accent (matches reference editorial hero) */}
+            <div aria-hidden="true" className="pointer-events-none hidden sm:block absolute -right-2 md:right-4 lg:-right-6 bottom-6 z-0 rotate-[14deg]">
+              <BarberPole idPrefix="hero-bp" className="w-24 md:w-28 h-auto" />
+            </div>
+            <div className="ecukur-float-slow w-full max-w-[300px] sm:max-w-[330px] bg-[#171717] rounded-[44px] p-3 shadow-[0_28px_65px_rgba(16,61,46,0.22)] border-4 border-neutral-800 text-white relative z-10">
               
               {/* Phone Camera Notch */}
               <div className="w-24 h-4 bg-neutral-900 rounded-full mx-auto mb-3" />
@@ -615,13 +622,13 @@ export default function Home() {
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
       {/* ━━━ 3. TRUST / COMMUNITY STRIP ━━━ */}
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-      <section id="untuk-barber" className="scroll-mt-20 py-12 bg-white border-y border-neutral-200">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6">
-          <p className="text-xs font-mono uppercase tracking-widest text-neutral-500 font-semibold text-center mb-8">
+      <section id="untuk-barber" className="scroll-mt-20 py-6 sm:py-10 px-4 sm:px-6">
+        <div className="max-w-6xl mx-auto bg-white rounded-[28px] border border-neutral-200/70 shadow-[0_14px_40px_rgba(23,23,23,0.05)] p-4 sm:p-8">
+          <p className="text-[11px] font-mono uppercase tracking-widest text-neutral-500 font-semibold text-center mb-5 sm:mb-6">
             Dirancang Untuk Berbagai Segmen Industri Pangkas Rambut
           </p>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-6 sm:gap-8">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-7">
             {[
               {
                 title: 'Barbershop Modern',
@@ -646,14 +653,14 @@ export default function Home() {
             ].map((seg, i) => {
               const Icon = seg.icon;
               return (
-                <div key={i} className="transform-gpu flex flex-col items-start p-4 rounded-2xl border border-[#285844]/20 bg-gradient-to-br from-white via-[#F7F6F2] to-[#EBF2ED] shadow-[0_8px_18px_rgba(23,23,23,0.06)] transition-all duration-300 ease-out hover:border-[#285844]/40 hover:shadow-[0_18px_35px_rgba(40,88,68,0.16)] hover:[transform:perspective(900px)_rotateX(3deg)_rotateY(-2deg)_translateY(-5px)]">
-                  <div className="w-9 h-9 rounded-xl bg-[#D9E5DC] text-[#285844] flex items-center justify-center mb-3">
-                    <Icon className="w-4 h-4" />
+                <div key={i} className="flex flex-col items-center text-center p-3 rounded-2xl transition-colors hover:bg-[#F7F6F2]/70">
+                  <div className="w-11 h-11 rounded-full bg-[#D9E5DC]/80 text-[#285844] flex items-center justify-center mb-3">
+                    <Icon className="w-5 h-5" />
                   </div>
                   <h3 className="font-display font-bold text-sm text-[#171717] mb-1">
                     {seg.title}
                   </h3>
-                  <p className="text-xs text-neutral-600 leading-relaxed">
+                  <p className="text-xs text-neutral-500 leading-relaxed">
                     {seg.desc}
                   </p>
                 </div>
@@ -682,7 +689,7 @@ export default function Home() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-stretch">
           
           {/* Sisi Masalah */}
-          <div className="p-6 sm:p-8 rounded-3xl bg-neutral-100 border border-neutral-300/80 flex flex-col justify-between">
+          <div className="p-6 sm:p-8 rounded-[28px] bg-white border border-neutral-200/80 shadow-[0_10px_30px_rgba(23,23,23,0.04)] flex flex-col justify-between">
             <div>
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-neutral-200 text-neutral-700 text-xs font-semibold mb-4">
                 <span>❌ Cara Lama yang Merepotkan</span>
@@ -715,7 +722,7 @@ export default function Home() {
           </div>
 
           {/* Sisi Solusi */}
-          <div className="p-6 sm:p-8 rounded-3xl bg-white border-2 border-[#285844] shadow-sm flex flex-col justify-between">
+          <div className="p-6 sm:p-8 rounded-[28px] bg-white border border-[#285844]/35 shadow-[0_14px_38px_rgba(40,88,68,0.08)] flex flex-col justify-between">
             <div>
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#D9E5DC] text-[#285844] text-xs font-semibold mb-4">
                 <span>✓ Solusi Rapi dengan E Cukur</span>
@@ -755,8 +762,8 @@ export default function Home() {
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
       {/* ━━━ 5. FEATURE SHOWCASE (9 MODUL UTAMA) ━━━ */}
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-      <section id="fitur" className="scroll-mt-20 py-16 sm:py-24 bg-white border-y border-neutral-200">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6">
+      <section id="fitur" className="relative scroll-mt-20 py-16 sm:py-24">
+        <div className="relative max-w-6xl mx-auto px-4 sm:px-6">
           
           <div className="text-center max-w-2xl mx-auto mb-14">
             <span className="text-xs font-mono uppercase tracking-widest text-[#285844] font-semibold">
@@ -773,7 +780,7 @@ export default function Home() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             
             {/* Fitur A: Profil Barber */}
-            <div className="transform-gpu rounded-2xl border border-[#285844]/20 bg-gradient-to-br from-white via-[#F7F6F2] to-[#EBF2ED] p-6 flex flex-col justify-between shadow-[0_8px_18px_rgba(23,23,23,0.06)] transition-all duration-300 ease-out hover:border-[#285844]/40 hover:shadow-[0_18px_35px_rgba(40,88,68,0.16)] hover:[transform:perspective(900px)_rotateX(3deg)_rotateY(-2deg)_translateY(-5px)]">
+            <div className="rounded-[24px] border border-neutral-200/70 bg-white/95 p-6 flex flex-col justify-between shadow-[0_8px_24px_rgba(23,23,23,0.04)] transition-all duration-300 ease-out hover:-translate-y-1 hover:border-[#285844]/35 hover:shadow-[0_14px_34px_rgba(40,88,68,0.10)]">
               <div>
                 <div className="w-10 h-10 rounded-xl bg-[#D9E5DC] text-[#285844] flex items-center justify-center mb-4">
                   <User className="w-5 h-5" />
@@ -787,7 +794,7 @@ export default function Home() {
             </div>
 
             {/* Fitur B: Portfolio Haircut */}
-            <div className="transform-gpu rounded-2xl border border-[#285844]/20 bg-gradient-to-br from-white via-[#F7F6F2] to-[#EBF2ED] p-6 flex flex-col justify-between shadow-[0_8px_18px_rgba(23,23,23,0.06)] transition-all duration-300 ease-out hover:border-[#285844]/40 hover:shadow-[0_18px_35px_rgba(40,88,68,0.16)] hover:[transform:perspective(900px)_rotateX(3deg)_rotateY(-2deg)_translateY(-5px)]">
+            <div className="rounded-[24px] border border-neutral-200/70 bg-white/95 p-6 flex flex-col justify-between shadow-[0_8px_24px_rgba(23,23,23,0.04)] transition-all duration-300 ease-out hover:-translate-y-1 hover:border-[#285844]/35 hover:shadow-[0_14px_34px_rgba(40,88,68,0.10)]">
               <div>
                 <div className="w-10 h-10 rounded-xl bg-[#D9E5DC] text-[#285844] flex items-center justify-center mb-4">
                   <Sparkles className="w-5 h-5" />
@@ -801,7 +808,7 @@ export default function Home() {
             </div>
 
             {/* Fitur C: Menu Layanan & Harga */}
-            <div className="transform-gpu rounded-2xl border border-[#285844]/20 bg-gradient-to-br from-white via-[#F7F6F2] to-[#EBF2ED] p-6 flex flex-col justify-between shadow-[0_8px_18px_rgba(23,23,23,0.06)] transition-all duration-300 ease-out hover:border-[#285844]/40 hover:shadow-[0_18px_35px_rgba(40,88,68,0.16)] hover:[transform:perspective(900px)_rotateX(3deg)_rotateY(-2deg)_translateY(-5px)]">
+            <div className="rounded-[24px] border border-neutral-200/70 bg-white/95 p-6 flex flex-col justify-between shadow-[0_8px_24px_rgba(23,23,23,0.04)] transition-all duration-300 ease-out hover:-translate-y-1 hover:border-[#285844]/35 hover:shadow-[0_14px_34px_rgba(40,88,68,0.10)]">
               <div>
                 <div className="w-10 h-10 rounded-xl bg-[#D9E5DC] text-[#285844] flex items-center justify-center mb-4">
                   <Scissors className="w-5 h-5" />
@@ -815,7 +822,7 @@ export default function Home() {
             </div>
 
             {/* Fitur D: Booking Otomatis Langsung di Web */}
-            <div className="transform-gpu rounded-2xl border border-[#285844]/20 bg-gradient-to-br from-white via-[#F7F6F2] to-[#EBF2ED] p-6 flex flex-col justify-between shadow-[0_8px_18px_rgba(23,23,23,0.06)] transition-all duration-300 ease-out hover:border-[#285844]/40 hover:shadow-[0_18px_35px_rgba(40,88,68,0.16)] hover:[transform:perspective(900px)_rotateX(3deg)_rotateY(-2deg)_translateY(-5px)]">
+            <div className="rounded-[24px] border border-neutral-200/70 bg-white/95 p-6 flex flex-col justify-between shadow-[0_8px_24px_rgba(23,23,23,0.04)] transition-all duration-300 ease-out hover:-translate-y-1 hover:border-[#285844]/35 hover:shadow-[0_14px_34px_rgba(40,88,68,0.10)]">
               <div>
                 <div className="w-10 h-10 rounded-xl bg-[#D9E5DC] text-[#285844] flex items-center justify-center mb-4">
                   <Calendar className="w-5 h-5" />
@@ -829,7 +836,7 @@ export default function Home() {
             </div>
 
             {/* Fitur E: Lokasi, Peta & Home Service */}
-            <div className="transform-gpu rounded-2xl border border-[#285844]/20 bg-gradient-to-br from-white via-[#F7F6F2] to-[#EBF2ED] p-6 flex flex-col justify-between shadow-[0_8px_18px_rgba(23,23,23,0.06)] transition-all duration-300 ease-out hover:border-[#285844]/40 hover:shadow-[0_18px_35px_rgba(40,88,68,0.16)] hover:[transform:perspective(900px)_rotateX(3deg)_rotateY(-2deg)_translateY(-5px)]">
+            <div className="rounded-[24px] border border-neutral-200/70 bg-white/95 p-6 flex flex-col justify-between shadow-[0_8px_24px_rgba(23,23,23,0.04)] transition-all duration-300 ease-out hover:-translate-y-1 hover:border-[#285844]/35 hover:shadow-[0_14px_34px_rgba(40,88,68,0.10)]">
               <div>
                 <div className="w-10 h-10 rounded-xl bg-[#D9E5DC] text-[#285844] flex items-center justify-center mb-4">
                   <MapPin className="w-5 h-5" />
@@ -843,7 +850,7 @@ export default function Home() {
             </div>
 
             {/* Fitur F: Statistik & Kustomisasi */}
-            <div className="transform-gpu rounded-2xl border border-[#285844]/20 bg-gradient-to-br from-white via-[#F7F6F2] to-[#EBF2ED] p-6 flex flex-col justify-between shadow-[0_8px_18px_rgba(23,23,23,0.06)] transition-all duration-300 ease-out hover:border-[#285844]/40 hover:shadow-[0_18px_35px_rgba(40,88,68,0.16)] hover:[transform:perspective(900px)_rotateX(3deg)_rotateY(-2deg)_translateY(-5px)]">
+            <div className="rounded-[24px] border border-neutral-200/70 bg-white/95 p-6 flex flex-col justify-between shadow-[0_8px_24px_rgba(23,23,23,0.04)] transition-all duration-300 ease-out hover:-translate-y-1 hover:border-[#285844]/35 hover:shadow-[0_14px_34px_rgba(40,88,68,0.10)]">
               <div>
                 <div className="w-10 h-10 rounded-xl bg-[#D9E5DC] text-[#285844] flex items-center justify-center mb-4">
                   <BarChart2 className="w-5 h-5" />
@@ -857,7 +864,7 @@ export default function Home() {
             </div>
 
             {/* Fitur G: Pembayaran QRIS & Tiket Digital */}
-            <div className="transform-gpu rounded-2xl border border-[#285844]/20 bg-gradient-to-br from-white via-[#F7F6F2] to-[#EBF2ED] p-6 flex flex-col justify-between shadow-[0_8px_18px_rgba(23,23,23,0.06)] transition-all duration-300 ease-out hover:border-[#285844]/40 hover:shadow-[0_18px_35px_rgba(40,88,68,0.16)] hover:[transform:perspective(900px)_rotateX(3deg)_rotateY(-2deg)_translateY(-5px)]">
+            <div className="rounded-[24px] border border-neutral-200/70 bg-white/95 p-6 flex flex-col justify-between shadow-[0_8px_24px_rgba(23,23,23,0.04)] transition-all duration-300 ease-out hover:-translate-y-1 hover:border-[#285844]/35 hover:shadow-[0_14px_34px_rgba(40,88,68,0.10)]">
               <div>
                 <div className="w-10 h-10 rounded-xl bg-[#D9E5DC] text-[#285844] flex items-center justify-center mb-4">
                   <Ticket className="w-5 h-5" />
@@ -871,7 +878,7 @@ export default function Home() {
             </div>
 
             {/* Fitur H: Kasir Walk-in POS & Tim Capster */}
-            <div className="transform-gpu rounded-2xl border border-[#285844]/20 bg-gradient-to-br from-white via-[#F7F6F2] to-[#EBF2ED] p-6 flex flex-col justify-between shadow-[0_8px_18px_rgba(23,23,23,0.06)] transition-all duration-300 ease-out hover:border-[#285844]/40 hover:shadow-[0_18px_35px_rgba(40,88,68,0.16)] hover:[transform:perspective(900px)_rotateX(3deg)_rotateY(-2deg)_translateY(-5px)]">
+            <div className="rounded-[24px] border border-neutral-200/70 bg-white/95 p-6 flex flex-col justify-between shadow-[0_8px_24px_rgba(23,23,23,0.04)] transition-all duration-300 ease-out hover:-translate-y-1 hover:border-[#285844]/35 hover:shadow-[0_14px_34px_rgba(40,88,68,0.10)]">
               <div>
                 <div className="w-10 h-10 rounded-xl bg-[#D9E5DC] text-[#285844] flex items-center justify-center mb-4">
                   <Users className="w-5 h-5" />
@@ -885,7 +892,7 @@ export default function Home() {
             </div>
 
             {/* Fitur I: Plakat QR Code Siap Cetak */}
-            <div className="transform-gpu rounded-2xl border border-[#285844]/20 bg-gradient-to-br from-white via-[#F7F6F2] to-[#EBF2ED] p-6 flex flex-col justify-between shadow-[0_8px_18px_rgba(23,23,23,0.06)] transition-all duration-300 ease-out hover:border-[#285844]/40 hover:shadow-[0_18px_35px_rgba(40,88,68,0.16)] hover:[transform:perspective(900px)_rotateX(3deg)_rotateY(-2deg)_translateY(-5px)]">
+            <div className="rounded-[24px] border border-neutral-200/70 bg-white/95 p-6 flex flex-col justify-between shadow-[0_8px_24px_rgba(23,23,23,0.04)] transition-all duration-300 ease-out hover:-translate-y-1 hover:border-[#285844]/35 hover:shadow-[0_14px_34px_rgba(40,88,68,0.10)]">
               <div>
                 <div className="w-10 h-10 rounded-xl bg-[#D9E5DC] text-[#285844] flex items-center justify-center mb-4">
                   <QrCode className="w-5 h-5" />
@@ -942,7 +949,9 @@ export default function Home() {
         </div>
 
         {/* Live Phone Screen Container */}
-        <div className="max-w-md mx-auto bg-white rounded-3xl p-6 sm:p-8 border border-neutral-200 shadow-xl">
+        <div className="relative max-w-md mx-auto">
+          <div aria-hidden="true" className="pointer-events-none hidden sm:block absolute -inset-x-10 -inset-y-6 rounded-full bg-[#D9E5DC]/55 blur-3xl -z-10" />
+          <div className="bg-white rounded-[32px] p-6 sm:p-8 border border-neutral-200/80 shadow-[0_20px_55px_rgba(23,23,23,0.08)]">
           
           <div className="flex items-center justify-between pb-4 mb-4 border-b border-neutral-100">
             <span className="text-xs font-mono text-neutral-500">
@@ -1013,12 +1022,13 @@ export default function Home() {
           </div>
 
         </div>
+        </div>
       </section>
 
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
       {/* ━━━ 7. HOW IT WORKS ━━━ */}
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-      <section id="cara-kerja" className="scroll-mt-20 py-16 sm:py-24 bg-white border-y border-neutral-200">
+      <section id="cara-kerja" className="scroll-mt-20 py-16 sm:py-24">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           
           <div className="text-center max-w-2xl mx-auto mb-14">
@@ -1033,7 +1043,7 @@ export default function Home() {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 sm:gap-8">
             {[
               {
                 step: '01',
@@ -1051,9 +1061,9 @@ export default function Home() {
                 desc: 'Pasang tautan di bio Instagram, TikTok, WhatsApp bisnis, atau cetak kode QR di meja kasir studio tokomu.'
               }
             ].map((st, i) => (
-              <div key={i} className="p-6 rounded-2xl bg-[#F7F6F2] border border-neutral-200 flex flex-col justify-between">
+              <div key={i} className="relative p-6 rounded-[24px] bg-white border border-neutral-200/80 shadow-[0_8px_24px_rgba(23,23,23,0.04)] flex flex-col justify-between">
                 <div>
-                  <span className="text-2xl sm:text-3xl font-display font-black text-[#285844] block mb-4">
+                  <span className="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-[#D9E5DC]/80 text-base font-display font-black text-[#285844] mb-4">
                     {st.step}
                   </span>
                   <h3 className="font-display font-bold text-lg text-[#171717] mb-2">
@@ -1063,6 +1073,11 @@ export default function Home() {
                     {st.desc}
                   </p>
                 </div>
+                {i < 2 && (
+                  <span aria-hidden="true" className="hidden md:flex absolute -right-5 top-1/2 -translate-y-1/2 z-10 w-8 h-8 rounded-full bg-[#F7F6F2] border border-neutral-200 items-center justify-center text-[#285844] text-sm font-bold shadow-xs">
+                    →
+                  </span>
+                )}
               </div>
             ))}
           </div>
@@ -1075,7 +1090,7 @@ export default function Home() {
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
       {/* ━━━ 9. PRICING (HONEST & TRANSPARENT) ━━━ */}
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-      <section id="harga" className="scroll-mt-20 py-16 sm:py-24 bg-white border-y border-neutral-200">
+      <section id="harga" className="scroll-mt-20 py-16 sm:py-24">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           
           <div className="text-center max-w-2xl mx-auto mb-10">
@@ -1091,7 +1106,7 @@ export default function Home() {
 
             {/* DURATION SWITCHER WITH ANIMATION */}
             <div className="mt-8 flex justify-center">
-              <div className="inline-flex p-1.5 bg-[#F7F6F2] rounded-2xl border border-neutral-300/80 gap-1 sm:gap-2 shadow-xs">
+              <div className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto max-w-sm sm:max-w-none p-1.5 bg-[#F8F7F0] rounded-2xl border border-neutral-200 gap-1.5 sm:gap-2 shadow-xs">
                 {[
                   { months: 1, label: '1 Bulan', tag: null },
                   { months: 3, label: '3 Bulan', tag: 'Hemat s.d 15rb' },
@@ -1104,9 +1119,9 @@ export default function Home() {
                       key={dur.months}
                       type="button"
                       onClick={() => setBillingDuration(dur.months)}
-                      className={`relative px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                      className={`relative px-2.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap ${
                         isSelected
-                          ? 'bg-[#285844] text-white shadow-sm'
+                          ? 'bg-[#174F3B] text-white shadow-sm'
                           : 'text-neutral-700 hover:text-neutral-900 hover:bg-neutral-200/50'
                       }`}
                     >
@@ -1445,7 +1460,7 @@ export default function Home() {
             return (
               <div 
                 key={index} 
-                className="rounded-2xl border border-neutral-200 bg-white overflow-hidden transition-colors"
+                className="rounded-2xl border border-neutral-200/80 bg-white shadow-[0_6px_18px_rgba(23,23,23,0.03)] hover:border-[#285844]/30 overflow-hidden transition-all"
               >
                 <button
                   type="button"
@@ -1480,7 +1495,13 @@ export default function Home() {
       {/* ━━━ 11. FINAL CALL TO ACTION ━━━ */}
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
       <section className="py-16 sm:py-24 px-4 sm:px-6">
-        <div className="max-w-4xl mx-auto bg-[#285844] text-white rounded-3xl p-8 sm:p-14 text-center relative overflow-hidden shadow-xl">
+        <div className="max-w-5xl mx-auto bg-gradient-to-br from-[#174F3B] via-[#134634] to-[#103D2E] text-white rounded-[32px] p-8 sm:p-14 text-center relative overflow-hidden shadow-[0_24px_60px_rgba(16,61,46,0.28)]">
+          <div aria-hidden="true" className="pointer-events-none absolute -top-20 -right-20 w-72 h-72 rounded-full bg-emerald-400/15 blur-3xl" />
+          <div aria-hidden="true" className="pointer-events-none absolute -bottom-24 -left-20 w-72 h-72 rounded-full bg-[#D9E5DC]/10 blur-3xl" />
+          {/* Classic Barber Pole Accent (matches reference CTA banner) */}
+          <div aria-hidden="true" className="pointer-events-none hidden lg:block absolute right-6 xl:right-10 -bottom-6 z-0 rotate-[16deg] opacity-95">
+            <BarberPole idPrefix="cta-bp" className="w-24 xl:w-28 h-auto" />
+          </div>
           
           <div className="relative z-10 max-w-2xl mx-auto">
             <span className="text-xs font-mono uppercase tracking-widest text-[#D9E5DC] font-semibold">
@@ -1587,6 +1608,7 @@ export default function Home() {
           </div>
         </div>
       </footer>
+      </div>
 
     </div>
   );

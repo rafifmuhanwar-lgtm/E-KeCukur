@@ -117,3 +117,37 @@
     }
   }
 }
+
+/* ─── Gentle Organic Floating Motion (Prefers-Reduced-Motion Safe) ─── */
+@keyframes ecukur-float-slow {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+.ecukur-float-slow {
+  animation: ecukur-float-slow 6.5s ease-in-out infinite;
+}
+
+@keyframes ecukur-pole-scroll {
+  from {
+    transform: translateY(0px);
+  }
+  to {
+    transform: translateY(-44px);
+  }
+}
+
+.ecukur-pole-spin {
+  animation: ecukur-pole-scroll 3.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ecukur-float-slow,
+  .ecukur-pole-spin {
+    animation: none !important;
+  }
+}
